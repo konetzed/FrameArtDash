@@ -17,7 +17,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from frameartdash.backgrounds import FITS, BackgroundError, Backgrounds, rotation_period
+from PIL import ImageColor
+
+from frameartdash.backgrounds import FITS, MAX_PIXELS, BackgroundError, Backgrounds, rotation_period
+from frameartdash.files import atomic_write
 
 log = logging.getLogger(__name__)
 
@@ -255,7 +258,7 @@ def _int(env: dict[str, str], name: str, minimum: int | None = None, default: in
         return default
     try:
         value = int(float(raw))
-    except ValueError:
+    except (ValueError, OverflowError):
         raise ConfigError(f"{name}: expected an integer, got {raw!r}") from None
     if minimum is not None and value < minimum:
         raise ConfigError(f"{name}: must be >= {minimum}, got {value}")
@@ -279,6 +282,26 @@ def parse_size(value: str, name: str) -> tuple[int, int]:
     if size[0] <= 0 or size[1] <= 0:
         raise ConfigError(f"{name}: dimensions must be positive, got {value!r}")
     return size
+
+
+def _check_new_values(changes: dict[str, str | None]) -> None:
+    """Refuse on saving what would only fail later. Loading stays as lenient as it was."""
+    for name in ("OUTPUT_SIZE", "VIEWPORT"):
+        if value := (changes.get(name) or "").strip():
+            width, height = parse_size(value, name)
+            if max(width, height) > 7680 or width * height > MAX_PIXELS:
+                raise ConfigError(f"{name}: at most 8K, got {value!r}")
+    for name, lowest, highest in (("DEVICE_SCALE", 0.1, 8), ("BLUR_BRIGHTNESS", 0, 10)):
+        if value := (changes.get(name) or "").strip():
+            number = _float({name: value}, name)
+            if not lowest <= number <= highest:
+                raise ConfigError(f"{name}: must be between {lowest} and {highest}, got {value!r}")
+    for color in (changes.get("BG_GRADIENT") or "").split(","):
+        if color.strip():
+            try:
+                ImageColor.getrgb(color.strip())
+            except ValueError:
+                raise ConfigError(f"BG_GRADIENT: {color.strip()!r} is not a color") from None
 
 
 def parse_active_hours(value: str) -> tuple[time, time] | None:
@@ -636,11 +659,9 @@ class SettingsStore:
             library = Backgrounds(self.data_dir / "backgrounds")
             if not (self._own_painting(image) and Path(image).name in library.list()):
                 raise ConfigError("BG_IMAGE: choose one of the uploaded paintings")
+        _check_new_values(changes)
         _check_secret_destinations(before, self.merged(stored), changes)
         settings = Settings.from_env(self.merged(stored))
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(stored, indent=2, sort_keys=True))
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, self.path)
+        atomic_write(self.path, json.dumps(stored, indent=2, sort_keys=True), mode=0o600)
         return settings

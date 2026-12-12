@@ -80,6 +80,7 @@ class Service:
         self.last_jpeg: bytes | None = None
         self.next_run: datetime | None = None
         self._wake = asyncio.Event()
+        self._show_queued = False
         # Render a preview even if the TV is off: on first start and after settings changes.
         self.preview_pending = self.history.preview_info() is None
 
@@ -97,6 +98,9 @@ class Service:
         """Use new look settings and push right away (the user asked for this picture)."""
         self.settings = settings
         self.preview_pending = True
+        if self._show_queued:  # the waiting cycle will use these settings
+            return CycleResult("skipped", reason="already queued")
+        self._show_queued = True
         return await self.run_cycle(force=True)
 
     async def render_draft(self, settings: Settings, layout: dict | None = None):
@@ -115,8 +119,9 @@ class Service:
     async def run_cycle(self, force: bool = False, upload: bool = True) -> CycleResult:
         """Run one cycle. ``force`` ignores the active hours and the diff check."""
         async with self.lock:
+            self._show_queued = False  # from here on the settings are being read
             try:
-                Backgrounds(self.settings.backgrounds_dir).expire_trash()
+                await asyncio.to_thread(Backgrounds(self.settings.backgrounds_dir).expire_trash)
             except OSError as e:
                 log.warning("Could not tidy the trash: %s", e)
             try:
@@ -203,7 +208,7 @@ class Service:
         else:
             png = await retry(lambda: self.renderer(s), s.retries, "Render")
         shot = compose.load(png)
-        new_hash = compose.image_hash(shot)
+        new_hash = await asyncio.to_thread(compose.image_hash, shot)
         distance = compose.hash_distance(state.last_hash, new_hash)
         if not force and s.diff_threshold > 0 and distance is not None and distance < s.diff_threshold:
             return None, None, new_hash, distance

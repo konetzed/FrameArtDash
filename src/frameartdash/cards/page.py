@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import mimetypes
 from pathlib import Path
@@ -41,4 +42,5 @@ async def build(
     tz, lang = await resolve(settings)
     async with client(settings.ha_url, settings.ha_token) as ha:
         data = await collect(ha, layout, tz, lang)
-    return build_page(layout, data, background_css(settings, inline), inline, edit), tz
+    background = await asyncio.to_thread(background_css, settings, inline)  # may frame a painting
+    return build_page(layout, data, background, inline, edit), tz

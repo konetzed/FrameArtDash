@@ -11,7 +11,7 @@ from functools import cache
 from html import escape
 from importlib import resources
 
-from frameartdash.cards.data import CardData, person_ids, visible
+from frameartdash.cards.data import CardData, history_hours, person_ids, visible
 from frameartdash.cards.i18n import BINARY, WEATHER_ICONS
 
 CANVAS = (1920, 1080)
@@ -372,7 +372,7 @@ def card_text(card, o, data: CardData) -> str:
 
 
 def _sparkline(eid: str, o, data: CardData) -> str:
-    hours = float(o.get("hours") or 24)
+    hours = history_hours(o)
     end = data.now
     start = end - timedelta(hours=hours)
     current = to_float((data.state(eid) or {}).get("state"))
@@ -487,7 +487,7 @@ def card_gauge(card, o, data: CardData) -> str:
 
 
 def card_graph(card, o, data: CardData) -> str:
-    hours = float(o.get("hours") or 24)
+    hours = history_hours(o)
     end = data.now
     start = end - timedelta(hours=hours)
     series, legend = [], []

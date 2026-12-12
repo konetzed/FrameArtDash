@@ -124,7 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         print("Configuration error: no TV IP address (FRAME_HOST) configured", file=sys.stderr)
         return 2
     if command == "once" and not settings.configured:
-        print("Configuration error: no dashboard URL (TARGET_URL) configured", file=sys.stderr)
+        print(f"Configuration error: {settings.not_configured_reason}", file=sys.stderr)
         return 2
     try:
         return asyncio.run(COMMANDS[command](settings, args))

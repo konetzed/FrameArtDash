@@ -6,6 +6,7 @@ import io
 
 from PIL import Image, ImageColor, ImageDraw, ImageEnhance, ImageFilter, ImageOps
 
+from frameartdash.backgrounds import difference_bits
 from frameartdash.config import Settings
 
 HASH_SIZE = 16  # 16x16 = 256 bit
@@ -20,12 +21,7 @@ def load(data: bytes) -> Image.Image:
 
 def image_hash(image: Image.Image) -> str:
     """Difference hash: one bit per pixel, set if it is brighter than its right neighbour."""
-    small = image.convert("L").resize((HASH_SIZE + 1, HASH_SIZE), Image.Resampling.LANCZOS)
-    px = small.load()
-    bits = 0
-    for y in range(HASH_SIZE):
-        for x in range(HASH_SIZE):
-            bits = (bits << 1) | (px[x + 1, y] > px[x, y])
+    bits = difference_bits(image, HASH_SIZE)
     return HASH_PREFIX + f"{bits:0{HASH_SIZE * HASH_SIZE // 4}x}"
 
 

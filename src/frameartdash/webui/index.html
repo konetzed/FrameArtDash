@@ -725,12 +725,12 @@ function renderArt() {
   $("artList").innerHTML = shown.length && picking ? shown.map((p) => `
     <div class="art-row pickable" data-id="${esc(p.id)}">
       <input type="checkbox" class="art-tick art-pick" form="none" ${picked.has(p.id) ? "checked" : ""} aria-label="Select ${esc(p.title)}">
-      <img src="${artUrl(p.id)}/thumb?fit=${esc(p.fit)}&crop=${p.crop}" alt="">
+      <img src="${esc(p.thumb)}" alt="">
       <div class="art-text">${esc(p.title)}<small>${esc(about(p) + (p.in_rotation ? "" : " · not in rotation"))}</small></div>
     </div>`).join("") : shown.length ? shown.map((p) => `
     <div class="art-row" data-id="${esc(p.id)}">
       <input type="checkbox" class="art-tick" form="none" ${p.in_rotation ? "checked" : ""} title="In rotation" aria-label="In rotation: ${esc(p.title)}">
-      <img src="${artUrl(p.id)}/thumb?fit=${esc(p.fit)}&crop=${p.crop}" alt="">
+      <img src="${esc(p.thumb)}" alt="">
       <div class="art-text">${esc(p.title)}<small>${esc(about(p))}</small></div>
       <button type="button" class="btn small" data-act="show">Show now</button>
       <button type="button" class="btn small" data-act="edit" title="Edit title, artist, folder and fit" aria-label="Edit title, artist, folder and fit">✎</button>
@@ -1049,9 +1049,9 @@ function bindPaintings() {
     if (!button) return;
     if (button.dataset.dup) {
       const i = Number(button.closest("[data-add]").dataset.add);
-      pending[i][button.dataset.dup === "skip" ? "skipped" : "anyway"] = true;
       artMsg("");
-      renderPending(i);
+      if (button.dataset.dup === "skip") { pending[i].skipped = true; renderPending(i); }
+      else { pending[i].anyway = true; button.closest(".add-note").remove(); }  // keeps the crop
     } else if (button.dataset.addAct === "go") uploadPending();
     else { artMsg(""); dropPending(); }
   };
@@ -1065,7 +1065,8 @@ function bindPaintings() {
       if (bulkBusy) return e.preventDefault();
       const id = row.dataset.id;
       picked.has(id) ? picked.delete(id) : picked.add(id);
-      return renderArt();
+      row.querySelector(".art-pick").checked = picked.has(id);  // no rebuild: the pictures stay put
+      return renderPickBar([...list.querySelectorAll(".pickable")]);
     }
     if (e.target.tagName === "IMG") return zoom(artUrl(row.dataset.id) + "/image");
     const tile = e.target.closest(".fit-opt");

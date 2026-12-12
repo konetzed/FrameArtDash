@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+from frameartdash.files import atomic_write
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +52,4 @@ class StateStore:
 
     def save(self, state: State) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(asdict(state), indent=2))
-        os.replace(tmp, self.path)
+        atomic_write(self.path, json.dumps(asdict(state), indent=2))

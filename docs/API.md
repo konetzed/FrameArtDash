@@ -15,8 +15,8 @@ Create and revoke keys in the web UI. A key is shown once.
 
 No key can change connection settings, or read secrets or other keys. Error messages can name the
 address of the TV, Home Assistant or the dashboard, without any password or query string. An `agent`
-key sees the state of every Home Assistant entity and can delete paintings, so give it only to
-software you trust.
+key sees the state of every Home Assistant entity and can move paintings to the trash, so give it
+only to software you trust.
 
 These keys are not the "API key" for `POST /refresh` shown in the web UI. That one works only there.
 

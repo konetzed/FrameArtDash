@@ -73,9 +73,13 @@ def person_ids(o: dict, states: dict[str, dict]) -> list[str]:
     return shown
 
 
-def _hours(card: dict) -> float:
+MAX_HOURS = 24 * 7
+
+
+def history_hours(options: dict) -> float:
+    """How far back a graph goes: what is fetched and what is drawn."""
     try:
-        return max(1.0, min(float(card["options"].get("hours") or 24), 24 * 7))
+        return max(1.0, min(float(options.get("hours") or 24), MAX_HOURS))
     except (TypeError, ValueError):
         return 24.0
 
@@ -101,10 +105,10 @@ async def collect(
         o = c["options"]
         if c["type"] == "graph":
             history_ids.update(o.get("entities") or [])
-            hours = max(hours, _hours(c))
+            hours = max(hours, history_hours(c["options"]))
         elif c["type"] == "value" and o.get("sparkline") and o.get("entity"):
             history_ids.add(o["entity"])
-            hours = max(hours, _hours(c))
+            hours = max(hours, history_hours(c["options"]))
 
     async def get_history():
         data.history = await ha.history(sorted(history_ids), hours)

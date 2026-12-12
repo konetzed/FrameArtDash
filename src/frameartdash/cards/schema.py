@@ -105,7 +105,7 @@ CARD_TYPES: tuple[CardType, ...] = (
             DECIMALS,
             Opt("show_icon", "Show icon", "bool", True),
             Opt("sparkline", "Sparkline", "bool", False),
-            Opt("hours", "Sparkline hours", "number", 24),
+            Opt("hours", "Sparkline hours (up to 168)", "number", 24),
         ),
         "One value with icon and name, optional trend line",
     ),
@@ -192,7 +192,7 @@ CARD_TYPES: tuple[CardType, ...] = (
         (
             Opt("title", "Title", "text", ""),
             Opt("entities", "Entities", "entities", domains=NUMERIC),
-            Opt("hours", "Hours", "number", 24),
+            Opt("hours", "Hours (up to 168)", "number", 24),
             Opt("fill", "Fill area", "bool", True),
             Opt("show_legend", "Legend", "bool", True),
             DECIMALS,

@@ -27,6 +27,7 @@ from frameartdash.ha import HAClient, HAError
 from frameartdash.keys import KeyRejected, KeyStore
 from frameartdash.service import Service
 from frameartdash.webcommon import (
+    API_KEY,
     AUTH,
     BACKGROUNDS,
     KEYS,
@@ -122,7 +123,7 @@ async def auth_middleware(request: web.Request, handler):
         if key := request.app[KEYS].check(token):
             if key["scope"] not in scopes:
                 return _json_error(f"a key with scope '{key['scope']}' may not do this", 403)
-            request["key"] = key
+            request[API_KEY] = key
             return await handler(request)
         if token:
             await asyncio.sleep(1)  # slow down guessing
@@ -412,16 +413,20 @@ async def put_settings(request: web.Request) -> web.Response:
         body = await request.json()
     except ValueError:
         return _json_error("invalid JSON")
-    values = body.get("values", {})
+    if not isinstance(body, dict):
+        return _json_error("expected a JSON object")
+    values, clear = body.get("values", {}), body.get("clear", [])
     if not isinstance(values, dict):
         return _json_error("values must be an object")
+    if not isinstance(clear, list):
+        return _json_error("clear must be a list")
     changes: dict[str, str | None] = {}
     for key, value in values.items():
         if key in SECRET_KEYS and value in ("", None):
             continue  # empty secret field: keep the stored value
         changes[key] = None if value is None else str(value)
-    for key in body.get("clear", []):
-        changes[key] = ""
+    for key in clear:
+        changes[str(key)] = ""
     try:
         settings = request.app[STORE].update(changes)
     except ConfigError as e:
@@ -528,7 +533,7 @@ async def ha_entities(request: web.Request) -> web.Response:
             async with HAClient(settings.ha_url, settings.ha_token) as ha:
                 states = await ha.states()
         except HAError as e:
-            return _json_error(_for_key(str(e), settings) if request.get("key") else str(e), 502)
+            return _json_error(_for_key(str(e), settings) if request.get(API_KEY) else str(e), 502)
         cache["data"] = sorted(
             (
                 {

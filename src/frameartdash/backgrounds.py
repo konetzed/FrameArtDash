@@ -8,12 +8,13 @@ import logging
 import math
 import os
 import re
-import tempfile
 import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps, UnidentifiedImageError
+
+from frameartdash.files import atomic_write
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +33,8 @@ CENTER = 0.5
 ROTATION_UNITS = {"m": 60, "h": 3600, "d": 86400}
 _SAFE = re.compile(r"[^a-z0-9_-]+")
 _EVERY = re.compile(r"([1-9][0-9]{0,3})([mhd])")
-_META_LOCK = threading.Lock()  # uploads run in a worker thread
+_META_LOCK = threading.Lock()  # listing and uploads run in worker threads
+_RESERVED: set[Path] = set()  # names being written by an upload
 
 
 class BackgroundError(ValueError):
@@ -101,12 +103,9 @@ def frame_image(img: Image.Image, size: tuple[int, int], fit: str, crop: float =
 
 
 def _write_jpeg(img: Image.Image, path: Path, quality: int) -> None:
-    """Write through a temporary file, so a reader never sees half a picture."""
-    handle, tmp = tempfile.mkstemp(dir=path.parent, suffix=".tmp")
-    with os.fdopen(handle, "wb") as out:
-        img.save(out, "JPEG", quality=quality)
-    os.chmod(tmp, 0o644)
-    os.replace(tmp, path)
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=quality)
+    atomic_write(path, buf.getvalue())
 
 
 def crop_position(value: object) -> float:
@@ -134,18 +133,25 @@ def open_picture(data: bytes) -> Image.Image:
             if img.width * img.height > MAX_PIXELS:
                 raise BackgroundError("Image is larger than 8K")
             return ImageOps.exif_transpose(img).convert("RGB")
+    except Image.DecompressionBombError:
+        raise BackgroundError("Image is larger than 8K") from None
     except (UnidentifiedImageError, OSError) as e:
         raise BackgroundError(f"Not a supported image. {FORMAT_HINT} ({e})") from None
 
 
+def difference_bits(img: Image.Image, size: int = 16) -> int:
+    """One bit per pixel of a small gray copy, set if it is brighter than its left neighbour."""
+    px = img.convert("L").resize((size + 1, size), Image.Resampling.LANCZOS).load()
+    bits = 0
+    for y in range(size):
+        for x in range(size):
+            bits = (bits << 1) | (px[x + 1, y] > px[x, y])
+    return bits
+
+
 def signature(img: Image.Image) -> tuple[int, bytes]:
     """What a picture roughly looks like: its pattern of light and dark, and its colors."""
-    gray = img.convert("L").resize((17, 16), Image.Resampling.LANCZOS).load()
-    bits = 0
-    for y in range(16):
-        for x in range(16):
-            bits = (bits << 1) | (gray[x + 1, y] > gray[x, y])
-    return bits, img.resize((8, 8), Image.Resampling.BOX).tobytes()
+    return difference_bits(img), img.resize((8, 8), Image.Resampling.BOX).tobytes()
 
 
 def similar(a: tuple[int, bytes], b: tuple[int, bytes]) -> bool:
@@ -155,17 +161,33 @@ def similar(a: tuple[int, bytes], b: tuple[int, bytes]) -> bool:
     return sum(abs(x - y) for x, y in zip(a[1], b[1], strict=True)) / len(a[1]) <= 10
 
 
-_SIGNATURES: dict[tuple[str, int, int], tuple[int, bytes]] = {}
-
-
 def _file_signature(path: Path) -> tuple[int, bytes]:
-    stat = path.stat()
-    key = (str(path), stat.st_mtime_ns, stat.st_size)
-    if key not in _SIGNATURES:
-        with Image.open(path) as img:
-            img.draft("RGB", (256, 256))  # decode a small version of a large JPEG
-            _SIGNATURES[key] = signature(img.convert("RGB"))
-    return _SIGNATURES[key]
+    with Image.open(path) as img:
+        img.draft("RGB", (256, 256))  # decode a small version of a large JPEG
+        return signature(img.convert("RGB"))
+
+
+def _pack_signature(value: tuple[int, bytes]) -> str:
+    return f"{value[0]:064x}:{value[1].hex()}"
+
+
+def _unpack_signature(text: object) -> tuple[int, bytes] | None:
+    try:
+        bits, _, colors = str(text).partition(":")
+        value = int(bits, 16), bytes.fromhex(colors)
+    except ValueError:
+        return None
+    return value if len(value[1]) == 8 * 8 * 3 else None
+
+
+def _time_left(entry: object, now: datetime) -> tuple[datetime, int]:
+    """When a trashed painting was deleted, and how many days it still has."""
+    try:
+        deleted = datetime.fromisoformat(entry["deleted"])
+        left = deleted + timedelta(days=TRASH_DAYS) - now
+    except (KeyError, TypeError, ValueError):
+        deleted, left = now, timedelta(days=TRASH_DAYS)
+    return deleted, max(math.ceil(left.total_seconds() / 86400), 0)
 
 
 # -- paintings -------------------------------------------------------------------------
@@ -176,7 +198,9 @@ def _clean(text: object) -> str:
 
 
 def _folder_name(text: object) -> str:
-    name = " ".join(str(text or "").split())
+    if text is not None and not isinstance(text, str):
+        raise BackgroundError("A folder name must be text")
+    name = " ".join((text or "").split())
     if not name.strip("."):
         raise BackgroundError("Give the folder a name")
     if len(name) > FOLDER_LIMIT:
@@ -226,12 +250,31 @@ class Backgrounds:
 
     def _save_meta(self, meta: dict) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.dir / (META_FILE + ".tmp")
-        tmp.write_text(json.dumps(meta, indent=2, ensure_ascii=False))
-        os.replace(tmp, self.dir / META_FILE)
+        atomic_write(self.dir / META_FILE, json.dumps(meta, indent=2, ensure_ascii=False))
 
-    def info(self, name: str) -> dict:
-        meta = self._meta()
+    def _remember(self, facts: dict[str, dict]) -> None:
+        """Keep what was just read from painting files, so it is not read again."""
+        if not facts:
+            return
+        with _META_LOCK:
+            try:
+                json.loads((self.dir / META_FILE).read_text())
+            except FileNotFoundError:
+                pass
+            except (OSError, ValueError):
+                return  # never write over a file that could not be read
+            meta = self._meta()
+            for name, values in facts.items():
+                if (self.dir / name).is_file():
+                    meta["paintings"].setdefault(name, {}).update(values)
+            self._save_meta(meta)
+
+    def snapshot(self) -> tuple[list[str], dict]:
+        """One directory scan and one read of art.json, to answer many questions from."""
+        return self.list(), self._meta()
+
+    def info(self, name: str, meta: dict | None = None) -> dict:
+        meta = meta or self._meta()
         entry = meta["paintings"].get(name) or {}
         return {
             "title": entry.get("title") or Path(name).stem.replace("_", " "),
@@ -251,15 +294,15 @@ class Backgrounds:
         folder: str | None = None,
         fit: str | None = None,
         crop: float | None = None,
-    ) -> None:
+    ) -> bool:
+        """Change a painting's details. Returns True if it now looks different on the screen."""
         if fit is not None and fit not in FITS:
             raise BackgroundError("fit must be fill or whole")
         if crop is not None:
             crop = crop_position(crop)
-        before = self.info(name)
-        reframe = (fit is not None and fit != before["fit"]) or (crop is not None and crop != before["crop"])
         with _META_LOCK:
             meta = self._meta()
+            before = self.info(name, meta)
             if folder and folder not in meta["folders"]:
                 raise BackgroundError("No such folder")
             entry = meta["paintings"].setdefault(name, {})
@@ -276,12 +319,17 @@ class Backgrounds:
             if in_rotation is not None:
                 entry["in_rotation"] = bool(in_rotation)
             self._save_meta(meta)
-        if reframe:
-            now = self.info(name)
+            after = self.info(name, meta)
+        # A whole picture looks the same wherever the crop is.
+        changed = before["fit"] != after["fit"] or (
+            after["fit"] == "fill" and before["crop"] != after["crop"]
+        )
+        if changed:
             self._framed(name).unlink(missing_ok=True)
             with Image.open(self.dir / name) as img:
-                thumb = frame_image(img.convert("RGB"), THUMB, now["fit"], now["crop"])
+                thumb = frame_image(img.convert("RGB"), THUMB, after["fit"], after["crop"])
             _write_jpeg(thumb, self._thumb(name), 80)
+        return changed
 
     # -- folders --
 
@@ -292,12 +340,13 @@ class Backgrounds:
         """The folder on the Frame; empty for all paintings."""
         return self._meta()["shown"]
 
-    def in_folder(self, folder: str) -> list[str]:
+    def in_folder(self, folder: str, names: list[str] | None = None, meta: dict | None = None) -> list[str]:
         """The paintings in ``folder``; all of them when it is empty."""
+        names = self.list() if names is None else names
         if not folder:
-            return self.list()
-        paintings = self._meta()["paintings"]
-        return [n for n in self.list() if (paintings.get(n) or {}).get("folder") == folder]
+            return names
+        paintings = (meta or self._meta())["paintings"]
+        return [n for n in names if (paintings.get(n) or {}).get("folder") == folder]
 
     def add_folder(self, name: str) -> str:
         name = _folder_name(name)
@@ -359,11 +408,13 @@ class Backgrounds:
             meta["anchor"] = {"name": name, "period": period, "slot": slot_at(period, now)}
             self._save_meta(meta)
 
-    def pick(self, period: int, now: datetime) -> str | None:
+    def pick(
+        self, period: int, now: datetime, names: list[str] | None = None, meta: dict | None = None
+    ) -> str | None:
         """The painting rotation shows at ``now``. Stateless: it follows the clock, so a
         restart never repeats or skips more than one painting."""
-        names = self.list()
-        meta = self._meta()
+        names = self.list() if names is None else names
+        meta = meta or self._meta()
         slot = slot_at(period, now)
         anchor = meta["anchor"] if isinstance(meta["anchor"], dict) else {}
         anchored = anchor.get("name") if anchor.get("period") == period else None
@@ -372,7 +423,7 @@ class Backgrounds:
         if anchored and anchor.get("slot") == slot:
             return anchored
         # An emptied folder must not leave the screen without paintings.
-        members = self.in_folder(meta["shown"]) or names
+        members = self.in_folder(meta["shown"], names, meta) or names
         rotating = [
             n for n in members if (meta["paintings"].get(n) or {}).get("in_rotation", True) is not False
         ]
@@ -414,7 +465,9 @@ class Backgrounds:
     def _name(self, filename: str) -> str:
         stem = _SAFE.sub("-", Path(filename).stem.lower()).strip("-") or "background"
         name, n = f"{stem[:40]}.jpg", 2
-        while (self.dir / name).exists() or (self.dir / "trash" / name).exists():
+        while (
+            (self.dir / name).exists() or (self.dir / "trash" / name).exists() or self.dir / name in _RESERVED
+        ):
             name, n = f"{stem[:40]}-{n}.jpg", n + 1
         return name
 
@@ -435,23 +488,62 @@ class Backgrounds:
             raise BackgroundError("No such folder")
         img = open_picture(data)
         self.dir.mkdir(parents=True, exist_ok=True)
-        name = self._name(filename)
-        img.save(self.dir / name, "JPEG", quality=92)
-        _write_jpeg(frame_image(img, THUMB, fit, crop), self._thumb(name), 80)
-        self._framed(name).unlink(missing_ok=True)
-        # A reused filename must not inherit the old title or choices.
         with _META_LOCK:
-            meta = self._meta()
-            meta["paintings"].pop(name, None)
+            name = self._name(filename)
+            _RESERVED.add(self.dir / name)  # two uploads at once must not get the same name
+        try:
+            # The thumbnail first: the painting counts as soon as its own file is there.
+            _write_jpeg(frame_image(img, THUMB, fit, crop), self._thumb(name), 80)
+            _write_jpeg(img, self.dir / name, 92)
+            self._framed(name).unlink(missing_ok=True)
             entry = {"title": _clean(title), "artist": _clean(artist), "folder": folder}
             entry = {k: v for k, v in entry.items() if v}
             if fit != "fill":
                 entry["fit"] = fit
             if crop != CENTER:
                 entry["crop"] = crop
-            meta["paintings"][name] = entry
-            self._save_meta(meta)
+            entry |= {"width": img.width, "height": img.height, "sig": _pack_signature(signature(img))}
+            with _META_LOCK:
+                meta = self._meta()
+                # Replaces anything left over under a reused name.
+                meta["paintings"][name] = entry
+                self._save_meta(meta)
+        finally:
+            _RESERVED.discard(self.dir / name)
         return name
+
+    def thumb_version(self, name: str) -> int:
+        """Changes whenever the thumbnail does, so a browser may keep each one."""
+        try:
+            return self._thumb(name).stat().st_mtime_ns // 1_000_000
+        except OSError:
+            return 0
+
+    def details(self, names: list[str], meta: dict) -> dict[str, dict]:
+        """Size in pixels and bytes, and the thumbnail version, of each painting."""
+        found, learned = {}, {}
+        for name in names:
+            entry = meta["paintings"].get(name) or {}
+            width, height = entry.get("width"), entry.get("height")
+            if not (isinstance(width, int) and isinstance(height, int)):
+                try:
+                    with Image.open(self.dir / name) as img:
+                        width, height = img.size
+                    learned[name] = {"width": width, "height": height}
+                except OSError:
+                    width = height = 0
+            try:
+                size = (self.dir / name).stat().st_size
+            except OSError:
+                size = 0
+            found[name] = {
+                "width": width,
+                "height": height,
+                "bytes": size,
+                "version": self.thumb_version(name),
+            }
+        self._remember(learned)
+        return found
 
     def path(self, name: str, thumb: bool = False) -> Path | None:
         if name not in self.list():
@@ -466,11 +558,11 @@ class Backgrounds:
         now = now or datetime.now().astimezone()
         trash = self.dir / "trash"
         trash.mkdir(exist_ok=True)
-        os.replace(path, trash / name)
-        if self._thumb(name).is_file():
-            os.replace(self._thumb(name), trash / self._thumb(name).name)
-        self._framed(name).unlink(missing_ok=True)
-        with _META_LOCK:
+        with _META_LOCK:  # the files and the record move together
+            os.replace(path, trash / name)
+            if self._thumb(name).is_file():
+                os.replace(self._thumb(name), trash / self._thumb(name).name)
+            self._framed(name).unlink(missing_ok=True)
             meta = self._meta()
             entry = meta["paintings"].pop(name, None) or {}
             meta["trash"][name] = {**entry, "deleted": now.isoformat(timespec="seconds")}
@@ -479,26 +571,21 @@ class Backgrounds:
 
     # -- trash --
 
-    def trash(self, now: datetime | None = None) -> list[dict]:
+    def trash(self, now: datetime | None = None, meta: dict | None = None) -> list[dict]:
         """What can still be restored, the latest first."""
         now = now or datetime.now().astimezone()
         items = []
-        for name, entry in self._meta()["trash"].items():
-            path = self.trash_path(name)
-            if path is None:
+        for name, entry in (meta or self._meta())["trash"].items():
+            if not (self.dir / "trash" / name).is_file():
                 continue
-            try:
-                deleted = datetime.fromisoformat(entry["deleted"])
-                left = deleted + timedelta(days=TRASH_DAYS) - now
-            except (KeyError, TypeError, ValueError):
-                deleted, left = now, timedelta(days=TRASH_DAYS)
+            deleted, days_left = _time_left(entry, now)
             items.append(
                 {
                     "id": name,
                     "title": entry.get("title") or Path(name).stem.replace("_", " "),
                     "artist": entry.get("artist", ""),
                     "deleted": deleted.isoformat(timespec="seconds"),
-                    "days_left": max(math.ceil(left.total_seconds() / 86400), 0),
+                    "days_left": days_left,
                 }
             )
         return sorted(items, key=lambda item: item["deleted"], reverse=True)
@@ -514,15 +601,15 @@ class Backgrounds:
 
     def restore(self, name: str) -> str | None:
         """Bring a painting back. Returns its name, or None if it is not in the trash."""
-        path = self.trash_path(name)
-        if path is None:
-            return None
-        back = self._name(name) if (self.dir / name).exists() else name
-        thumb = self.trash_path(name, thumb=True)
-        os.replace(path, self.dir / back)
-        if thumb:
-            os.replace(thumb, self._thumb(back))
         with _META_LOCK:
+            path = self.trash_path(name)
+            if path is None:
+                return None
+            back = self._name(name) if (self.dir / name).exists() else name
+            thumb = self.trash_path(name, thumb=True)
+            os.replace(path, self.dir / back)
+            if thumb:
+                os.replace(thumb, self._thumb(back))
             meta = self._meta()
             entry = meta["trash"].pop(name, {})
             entry.pop("deleted", None)
@@ -532,36 +619,60 @@ class Backgrounds:
             self._save_meta(meta)
         return back
 
+    def _remove_trashed(self, name: str, meta: dict) -> None:
+        meta["trash"].pop(name, None)
+        (self.dir / "trash" / name).unlink(missing_ok=True)
+        (self.dir / "trash" / self._thumb(name).name).unlink(missing_ok=True)
+
     def purge(self, name: str) -> bool:
         """Delete a painting in the trash for good."""
         with _META_LOCK:
             meta = self._meta()
-            if meta["trash"].pop(name, None) is None:
+            if name not in meta["trash"]:
                 return False
-            (self.dir / "trash" / name).unlink(missing_ok=True)
-            (self.dir / "trash" / self._thumb(name).name).unlink(missing_ok=True)
+            self._remove_trashed(name, meta)
             self._save_meta(meta)
         return True
 
     def empty_trash(self) -> None:
-        for name in list(self._meta()["trash"]):
-            self.purge(name)
+        with _META_LOCK:
+            meta = self._meta()
+            for name in list(meta["trash"]):
+                self._remove_trashed(name, meta)
+            self._save_meta(meta)
 
     def expire_trash(self, now: datetime | None = None) -> None:
-        for item in self.trash(now):
-            if item["days_left"] == 0:
-                self.purge(item["id"])
-                log.info("Removed from the trash after %d days: %s", TRASH_DAYS, item["id"])
+        """Remove what has had its ``TRASH_DAYS``, and records whose file is gone."""
+        now = now or datetime.now().astimezone()
+        with _META_LOCK:
+            meta = self._meta()
+            gone = [
+                name
+                for name, entry in meta["trash"].items()
+                if not (self.dir / "trash" / name).is_file() or _time_left(entry, now)[1] == 0
+            ]
+            if not gone:
+                return
+            for name in gone:
+                self._remove_trashed(name, meta)
+            self._save_meta(meta)
+        log.info("Removed from the trash: %s", ", ".join(gone))
 
     # -- duplicates --
 
     def look_alikes(self, img: Image.Image) -> list[dict]:
         wanted = signature(img)
-        found = []
-        for name in self.list():
-            try:
-                if similar(wanted, _file_signature(self.dir / name)):
-                    found.append({"id": name, "title": self.info(name)["title"]})
-            except OSError:
-                continue
+        names, meta = self.snapshot()
+        found, learned = [], {}
+        for name in names:
+            known = _unpack_signature((meta["paintings"].get(name) or {}).get("sig"))
+            if known is None:  # uploaded before these were kept
+                try:
+                    known = _file_signature(self.dir / name)
+                except OSError:
+                    continue
+                learned[name] = {"sig": _pack_signature(known)}
+            if similar(wanted, known):
+                found.append({"id": name, "title": self.info(name, meta)["title"]})
+        self._remember(learned)
         return found

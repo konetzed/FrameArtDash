@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 from datetime import datetime
 from pathlib import Path
 
 from PIL import Image
+
+from frameartdash.files import atomic_write
 
 log = logging.getLogger(__name__)
 
@@ -51,9 +52,7 @@ class History:
                     (self.dir / old["file"]).unlink()
                 except OSError:
                     pass
-            tmp = self.index.with_suffix(".tmp")
-            tmp.write_text(json.dumps(entries[: self.keep], indent=2))
-            os.replace(tmp, self.index)
+            atomic_write(self.index, json.dumps(entries[: self.keep], indent=2))
         except OSError as e:
             log.warning("Could not store history preview: %s", e)
 
@@ -62,11 +61,9 @@ class History:
     def save_preview(self, jpeg: bytes, png: bytes, info: dict) -> None:
         try:
             self.dir.mkdir(parents=True, exist_ok=True)
-            (self.dir / "preview.jpg").write_bytes(jpeg)
-            (self.dir / "preview-raw.png").write_bytes(png)
-            tmp = self.dir / "preview.json.tmp"
-            tmp.write_text(json.dumps(info, indent=2))
-            os.replace(tmp, self.dir / "preview.json")
+            atomic_write(self.dir / "preview.jpg", jpeg)
+            atomic_write(self.dir / "preview-raw.png", png)
+            atomic_write(self.dir / "preview.json", json.dumps(info, indent=2))
         except OSError as e:
             log.warning("Could not store preview: %s", e)
 
@@ -76,9 +73,7 @@ class History:
             return
         info["content_id"] = content_id
         try:
-            tmp = self.dir / "preview.json.tmp"
-            tmp.write_text(json.dumps(info, indent=2))
-            os.replace(tmp, self.dir / "preview.json")
+            atomic_write(self.dir / "preview.json", json.dumps(info, indent=2))
         except OSError as e:
             log.warning("Could not update preview info: %s", e)
 
