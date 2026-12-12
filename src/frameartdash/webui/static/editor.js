@@ -89,6 +89,7 @@
     const next = document.createElement("iframe");
     next.className = "loading";
     next.setAttribute("tabindex", "-1");
+    next.setAttribute("sandbox", "allow-same-origin"); // no scripts; the editor still reads the DOM
     next.src = "/canvas.html?t=" + Date.now();
     next.onload = () => {
       stage.querySelectorAll("iframe").forEach((f) => f !== next && f.remove());

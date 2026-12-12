@@ -191,7 +191,7 @@ All settings are edited in the web UI and stored in `/data/settings.json` (keep 
 | Key | Default | Description |
 |---|---|---|
 | `STYLE` | `blur` | Background: `blur`, `image` or `gradient` |
-| `BG_IMAGE` | | Background image for `STYLE=image`: a file uploaded in the UI, or an absolute path |
+| `BG_IMAGE` | | Background image for `STYLE=image`: a painting uploaded in the UI. As an environment variable it may also be an absolute path |
 | `BG_ROTATE` | `off` | Change between the uploaded paintings: `off`, `cycle` (every refresh), `daily`, or a number with `m`, `h` or `d` such as `4h` |
 | `BG_GRADIENT` | `#20242e,#0b0d12` | Top and bottom color for `STYLE=gradient` |
 | `BLUR_RADIUS` | `60` | Blur strength for `STYLE=blur` |
@@ -246,10 +246,12 @@ Call `rest_command.frameartdash_refresh` when someone enters the room. A refresh
 | `GET /` | password | Web UI |
 | `POST /refresh` | API key | Start a cycle now (`202 Accepted`, or `409` if one is already running). Send the key as `Authorization: Bearer <key>`. |
 | `GET /healthz` | none | `200` while the scheduler runs |
-| `/api/v1/*` | API key or password | For agents and apps, see [AGENTS.md](AGENTS.md) |
+| `/api/v1/*` | API key or password | For agents and apps, see [docs/API.md](docs/API.md) |
 | `/api/*` | password | JSON API used by the web UI |
 
 The web UI uses a session cookie and plain HTTP. Put it behind a reverse proxy with TLS if you open it beyond your LAN.
+The proxy must pass the `Host` header on (or set `X-Forwarded-Host`), or saving from the browser is refused.
+After 10 wrong passwords from one address, or 100 in total, sign-in pauses for up to five minutes.
 
 ## CLI
 

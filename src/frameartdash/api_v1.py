@@ -318,7 +318,7 @@ def add_routes(router: web.UrlDispatcher, shared: dict) -> None:
         ("GET", "/art/{id}", get_art, both),
         ("GET", "/art/{id}/{kind:image|thumb}", art_file, both),
         ("PATCH", "/art/{id}", update_art, both),
-        ("DELETE", "/art/{id}", delete_art, ("art",)),
+        ("DELETE", "/art/{id}", delete_art, both),
         ("POST", "/art/{id}/show", show_art, both),
         ("PUT", "/rotation", set_rotation, both),
         ("GET", "/cards", shared["get_cards"], agent),
