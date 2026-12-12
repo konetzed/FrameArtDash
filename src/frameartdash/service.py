@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from frameartdash import compose, frame as frame_mod, render as render_mod
+from frameartdash.backgrounds import Backgrounds
 from frameartdash.cards.store import LayoutStore
 from frameartdash.config import Settings, in_window
 from frameartdash.history import History
@@ -114,6 +115,10 @@ class Service:
     async def run_cycle(self, force: bool = False, upload: bool = True) -> CycleResult:
         """Run one cycle. ``force`` ignores the active hours and the diff check."""
         async with self.lock:
+            try:
+                Backgrounds(self.settings.backgrounds_dir).expire_trash()
+            except OSError as e:
+                log.warning("Could not tidy the trash: %s", e)
             try:
                 result = await self._cycle(force=force, upload=upload)
             except Exception as e:

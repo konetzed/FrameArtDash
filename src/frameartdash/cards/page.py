@@ -19,8 +19,9 @@ def background_css(settings: Settings, inline: bool) -> str:
         path = Path(image)
         library = Backgrounds(settings.backgrounds_dir)
         if not inline and path.parent == settings.backgrounds_dir:
-            # The fit is in the address so the editor loads the new picture when it changes.
-            return f"url('/api/backgrounds/{path.name}?fit={library.info(path.name)['fit']}')"
+            # The framing is in the address so the editor loads the new picture when it changes.
+            info = library.info(path.name)
+            return f"url('/api/backgrounds/{path.name}?fit={info['fit']}&crop={info['crop']}')"
         try:
             path = library.screen_file(path, settings.output_size)
             data = path.read_bytes()

@@ -147,6 +147,18 @@
   .pick-bar .done-btn { margin-left:auto; }
   .art-row.pickable { cursor:pointer; }
   .art-row.pickable img { cursor:pointer; }
+  .fit-label { background:none; border:0; padding:0; color:inherit; cursor:pointer; font-size:13px; }
+  .fit-hint { font-size:11px; color:var(--faint); }
+  .crop { position:relative; width:176px; height:99px; overflow:hidden; border-radius:4px; cursor:grab; touch-action:none; background:#000; }
+  .crop:active { cursor:grabbing; }
+  .crop img { position:absolute; inset:0; width:100%; height:100%; aspect-ratio:auto; border:0; border-radius:0; background:transparent; pointer-events:none; }
+  .crop-win { position:absolute; box-sizing:border-box; border:2px solid var(--gold); box-shadow:0 0 0 999px rgba(0,0,0,.6); pointer-events:none; }
+  .trash-btn { margin-left:auto; }
+  .trash-btn + .select-btn { margin-left:0; }
+  .add-note { border-radius:9px; padding:8px 10px; margin:6px 0; border:1px solid var(--line2); }
+  .add-note.bad { border-color:var(--bad); color:var(--bad); }
+  .add-note.warn { border-color:var(--warn); color:var(--warn); }
+  .add-note .btn { margin-left:6px; }
   .token { margin-top:14px; }
   .token[hidden] { display:none; }
 
@@ -288,7 +300,9 @@ const $ = (id) => document.getElementById(id);
 let schema = null, status = null, activeTab = null;
 let art = null, editing = null, seenCurrent;
 let artView = null, pending = [];  // folder being browsed; pictures waiting to be added
-let picking = false, picked = new Set(), bulkBusy = false;  // the Select mode
+let picking = false, picked = new Set(), bulkBusy = false;  // the Bulk edit mode
+let inTrash = false;
+const MAX_FILE = 30 * 1024 * 1024, FORMAT_LINE = "JPEG, PNG or WebP, up to 30 MB and 8K.";
 let view = null, seenPreview = undefined;
 
 async function api(path, opts = {}) {
@@ -571,6 +585,7 @@ function paintingsHtml(f) {
         </select></label>
       <span class="msg" id="artMsg"></span>
     </div>
+    <div class="help-line">${FORMAT_LINE}</div>
   </div>`;
 }
 
@@ -602,38 +617,88 @@ function folderOptions(selected) {
 }
 
 // The two ways a painting can meet a 16:9 screen, each shown with the picture itself.
-function fitChoice(src, fit) {
-  const tile = (value, label) => `
-    <button type="button" class="fit-opt${fit === value ? " on" : ""}" data-fit="${value}" aria-pressed="${fit === value}">
-      <span class="fit-tv ${value}">${value === "whole" ? `<img class="back" src="${esc(src)}" alt="">` : ""}<img class="front" src="${esc(src)}" alt=""></span>
-      ${label}
-    </button>`;
-  return `<div class="fits">${tile("fill", "Fill screen")}${tile("whole", "Whole picture")}</div>`;
+function fitChoice(src, fit, crop) {
+  const tile = (value, label, picture, hint) => `
+    <div class="fit-opt${fit === value ? " on" : ""}" data-fit="${value}">
+      ${picture}
+      <button type="button" class="fit-label" aria-pressed="${fit === value}">${label}</button>
+      ${hint}
+    </div>`;
+  return `<div class="fits">${tile("fill", "Fill screen", `
+      <div class="crop" data-crop="${crop}" tabindex="0" role="slider" aria-label="Part of the picture to keep" aria-valuemin="0" aria-valuemax="100">
+        <img src="${esc(src)}" alt=""><span class="crop-win"></span>
+      </div>`, `<span class="fit-hint">Drag to choose what stays</span>`)}
+    ${tile("whole", "Whole picture", `<span class="fit-tv whole"><img class="back" src="${esc(src)}" alt=""><img class="front" src="${esc(src)}" alt=""></span>`, "")}</div>`;
 }
 
-function pickFit(button) {
-  for (const other of button.parentElement.children) {
-    other.classList.toggle("on", other === button);
-    other.setAttribute("aria-pressed", other === button);
+function pickFit(tile) {
+  for (const other of tile.parentElement.children) {
+    other.classList.toggle("on", other === tile);
+    other.querySelector(".fit-label").setAttribute("aria-pressed", other === tile);
   }
+}
+
+// The window shows what a filled screen keeps. Only one direction is ever cut.
+function layoutCrop(box) {
+  const img = box.querySelector("img"), frame = box.querySelector(".crop-win");
+  if (!img.naturalWidth) return;
+  const scale = Math.min(176 / img.naturalWidth, 150 / img.naturalHeight);
+  box.style.width = img.naturalWidth * scale + "px";
+  box.style.height = img.naturalHeight * scale + "px";
+  const ratio = img.naturalWidth / img.naturalHeight / (16 / 9), crop = Number(box.dataset.crop);
+  const w = Math.min(1 / ratio, 1), h = Math.min(ratio, 1);
+  Object.assign(frame.style, { width: w * 100 + "%", height: h * 100 + "%",
+    left: crop * (1 - w) * 100 + "%", top: crop * (1 - h) * 100 + "%" });
+  box.setAttribute("aria-valuenow", Math.round(crop * 100));
+  box.parentElement.querySelector(".fit-hint").hidden = w > 0.99 && h > 0.99;
+}
+
+function setCrop(box, value) {
+  box.dataset.crop = Math.min(Math.max(value, 0), 1).toFixed(3);
+  layoutCrop(box);
+}
+
+function setupCrops(root) {
+  root.querySelectorAll(".crop").forEach((box) => {
+    const img = box.querySelector("img");
+    img.addEventListener("load", () => layoutCrop(box));
+    layoutCrop(box);
+    const drag = (e) => {
+      const r = box.getBoundingClientRect(), ratio = r.width / r.height / (16 / 9);
+      const size = Math.min(ratio > 1 ? 1 / ratio : ratio, 1);
+      if (size > 0.99) return;  // nothing is cut
+      const at = ratio > 1 ? (e.clientX - r.left) / r.width : (e.clientY - r.top) / r.height;
+      setCrop(box, (at - size / 2) / (1 - size));
+    };
+    box.onpointerdown = (e) => { e.preventDefault(); box.setPointerCapture(e.pointerId); box.focus(); drag(e); };
+    box.onpointermove = (e) => { if (box.hasPointerCapture(e.pointerId)) drag(e); };
+    box.onkeydown = (e) => {
+      const step = { ArrowLeft: -0.05, ArrowUp: -0.05, ArrowRight: 0.05, ArrowDown: 0.05 }[e.key];
+      if (!step) return;
+      e.preventDefault();
+      setCrop(box, Number(box.dataset.crop) + step);
+    };
+  });
 }
 
 function renderFolders() {
   if (artView === null || (artView && !art.folders.some((f) => f.name === artView))) artView = art.folder;
+  if (!art.trash.length) inTrash = false;
   const chip = (name, label, count) => `
-    <button type="button" class="chip-btn${name === artView ? " on" : ""}" data-folder="${esc(name)}" aria-pressed="${name === artView}">
+    <button type="button" class="chip-btn${name === artView && !inTrash ? " on" : ""}" data-folder="${esc(name)}" aria-pressed="${name === artView && !inTrash}">
       ${esc(label)} ${count}${art.folders.length && name === art.folder ? " · on the Frame" : ""}
     </button>`;
   $("artFolders").innerHTML = chip("", "All", art.paintings.length)
     + art.folders.map((f) => chip(f.name, f.name, f.count)).join("")
     + `<button type="button" class="chip-btn" data-new-folder>+ New folder</button>`
-    + (art.paintings.length && !picking ? `<button type="button" class="btn small select-btn" data-select>Select</button>` : "");
+    + (art.trash.length ? `<button type="button" class="chip-btn trash-btn${inTrash ? " on" : ""}" data-trash aria-pressed="${inTrash}">Trash ${art.trash.length}</button>` : "")
+    + (art.paintings.length && !picking && !inTrash ? `<button type="button" class="btn small select-btn" data-select>Bulk edit</button>` : "");
   const show = artView !== art.folder
     ? `<button type="button" class="btn small" data-folder-act="show">Show ${artView ? "this folder" : "all paintings"} on the Frame</button>` : "";
   const manage = artView
     ? `<button type="button" class="btn small" data-folder-act="rename">Rename folder</button>
        <button type="button" class="btn small danger" data-folder-act="del">Delete folder</button>` : "";
-  $("folderActs").innerHTML = show + manage;
+  $("folderActs").innerHTML = inTrash ? "" : show + manage;
 }
 
 function renderArt() {
@@ -652,24 +717,58 @@ function renderArt() {
     : "No paintings yet. Upload one, or drop files here.";
   // Only what is on the list can stay selected, so nothing unseen gets moved or deleted.
   picked = new Set(shown.filter((p) => picked.has(p.id)).map((p) => p.id));
-  if (!art.paintings.length) picking = false;
+  if (!art.paintings.length || inTrash) picking = false;
   renderPickBar(shown);
+  if (inTrash) return renderTrash();
   const about = (p) => [p.artist, p.fit === "whole" ? "whole picture" : "fills screen", artView ? "" : p.folder, p.current ? "on screen" : "",
     art.rotation.enabled && p.id === art.rotation.next && !p.current ? "next up in rotation" : ""].filter(Boolean).join(" · ");
   $("artList").innerHTML = shown.length && picking ? shown.map((p) => `
     <div class="art-row pickable" data-id="${esc(p.id)}">
       <input type="checkbox" class="art-tick art-pick" form="none" ${picked.has(p.id) ? "checked" : ""} aria-label="Select ${esc(p.title)}">
-      <img src="${artUrl(p.id)}/thumb?fit=${esc(p.fit)}" alt="">
+      <img src="${artUrl(p.id)}/thumb?fit=${esc(p.fit)}&crop=${p.crop}" alt="">
       <div class="art-text">${esc(p.title)}<small>${esc(about(p) + (p.in_rotation ? "" : " · not in rotation"))}</small></div>
     </div>`).join("") : shown.length ? shown.map((p) => `
     <div class="art-row" data-id="${esc(p.id)}">
       <input type="checkbox" class="art-tick" form="none" ${p.in_rotation ? "checked" : ""} title="In rotation" aria-label="In rotation: ${esc(p.title)}">
-      <img src="${artUrl(p.id)}/thumb?fit=${esc(p.fit)}" alt="">
+      <img src="${artUrl(p.id)}/thumb?fit=${esc(p.fit)}&crop=${p.crop}" alt="">
       <div class="art-text">${esc(p.title)}<small>${esc(about(p))}</small></div>
       <button type="button" class="btn small" data-act="show">Show now</button>
       <button type="button" class="btn small" data-act="edit" title="Edit title, artist, folder and fit" aria-label="Edit title, artist, folder and fit">✎</button>
       <button type="button" class="btn small danger" data-act="del" title="Delete" aria-label="Delete">✕</button>
     </div>`).join("") : `<div class="art-row"><div class="art-text"><small>${empty}</small></div></div>`;
+}
+
+const trashUrl = (id) => "/api/v1/trash/" + encodeURIComponent(id);
+
+function renderTrash() {
+  const when = (item) => item.days_left >= art.trash_days - 1 ? `Deleted ${fmtTime(item.deleted)}` : `${item.days_left} days left`;
+  $("artList").innerHTML = `
+    <div class="art-row">
+      <div class="art-text"><small>Deleted paintings are kept for ${art.trash_days} days.</small></div>
+      <button type="button" class="btn small danger" data-trash-act="empty">Empty trash</button>
+    </div>` + art.trash.map((item) => `
+    <div class="art-row" data-trashed="${esc(item.id)}">
+      <img src="${trashUrl(item.id)}/thumb" alt="">
+      <div class="art-text">${esc(item.title)}<small>${esc([item.artist, when(item)].filter(Boolean).join(" · "))}</small></div>
+      <button type="button" class="btn small" data-trash-act="restore">Restore</button>
+      <button type="button" class="btn small danger" data-trash-act="purge">Delete for good</button>
+    </div>`).join("");
+}
+
+async function trashAction(row, act) {
+  const item = row && art.trash.find((i) => i.id === row.dataset.trashed);
+  try {
+    if (act === "restore") await api(trashUrl(item.id) + "/restore", { method: "POST" });
+    else if (act === "purge") {
+      if (!confirm(`Delete ${item.title} for good? This cannot be undone.`)) return;
+      await api(trashUrl(item.id), { method: "DELETE" });
+    } else {
+      if (!confirm(`Delete everything in the trash for good? This cannot be undone.`)) return;
+      await api("/api/v1/trash", { method: "DELETE" });
+    }
+    artMsg("");
+  } catch (e) { artMsg(e.message, true); }
+  await loadArt();
 }
 
 function renderPickBar(shown) {
@@ -715,7 +814,7 @@ function bulkChange(field, value) {
 
 function bulkDelete() {
   const n = picked.size;
-  if (!confirm(`Delete ${n} painting${n > 1 ? "s" : ""}? This cannot be undone.`)) return;
+  if (!confirm(`Move ${n} painting${n > 1 ? "s" : ""} to the trash? They are kept for ${art.trash_days} days.`)) return;
   // The one on screen goes last, so the screen moves to a painting that is staying.
   const current = new Set(art.paintings.filter((p) => p.current).map((p) => p.id));
   const ids = [...picked].sort((a, b) => current.has(a) - current.has(b));
@@ -729,10 +828,11 @@ function editRow(row, p) {
       <input type="text" class="inp" form="none" data-f="title" maxlength="120" value="${esc(p.title)}" aria-label="Title" placeholder="Title">
       <input type="text" class="inp" form="none" data-f="artist" maxlength="120" value="${esc(p.artist)}" aria-label="Artist" placeholder="Artist">
       <select class="inp" form="none" data-f="folder" aria-label="Folder">${folderOptions(p.folder)}</select>
-      ${fitChoice(artUrl(p.id) + "/image", p.fit)}
+      ${fitChoice(artUrl(p.id) + "/image", p.fit, p.crop)}
     </div>
     <button type="button" class="btn small" data-act="save">Save</button>
     <button type="button" class="btn small ghost" data-act="cancel">Cancel</button>`;
+  setupCrops(row);
   row.querySelector("input").focus();
 }
 
@@ -753,13 +853,14 @@ async function artAction(row, act) {
       const body = {};
       row.querySelectorAll("[data-f]").forEach((el) => (body[el.dataset.f] = el.value));
       body.fit = row.querySelector(".fit-opt.on").dataset.fit;
+      body.crop = Number(row.querySelector(".crop").dataset.crop);
       await api(artUrl(id), jsonBody("PATCH", body));
       editing = null;
-      if (p.current && body.fit !== p.fit) reloadCanvas();
+      if (p.current && (body.fit !== p.fit || body.crop !== p.crop)) reloadCanvas();
     } else if (act === "cancel") {
       editing = null;
     } else if (act === "del") {
-      if (!confirm(`Delete ${p.title}?`)) return;
+      if (!confirm(`Move ${p.title} to the trash? It is kept for ${art.trash_days} days.`)) return;
       await api(artUrl(id), { method: "DELETE" });
       artMsg("");
     }
@@ -796,19 +897,50 @@ async function folderAction(act) {
   await loadArt();
 }
 
-// Chosen files wait here until a folder and a fit have been picked for them.
+// Chosen files wait here: each is checked, then given a folder, a fit and a crop.
 function chooseUploads(files) {
   dropPending();
-  pending = files.map((file) => ({ file, url: URL.createObjectURL(file) }));
-  if (!pending.length) return;
+  if (!files.length) return;
+  const batch = pending = files.map((file) => ({ file, url: URL.createObjectURL(file), checking: true }));
   const panel = $("artPanel");
   panel.hidden = false;
   panel.innerHTML = `
-    <div class="row"><strong>Add ${pending.length} painting${pending.length > 1 ? "s" : ""}</strong>
+    <div class="row"><strong>Add ${batch.length} painting${batch.length > 1 ? "s" : ""}</strong>
       <label class="check">Folder <select class="inp" id="addFolder" form="none">${folderOptions(artView || "")}</select></label></div>
-    ${pending.map((item, i) => `<div data-add="${i}"><div class="help-line">${esc(item.file.name)}</div>${fitChoice(item.url, art.default_fit)}</div>`).join("")}
+    <div class="help-line">${FORMAT_LINE}</div>
+    ${batch.map((_, i) => `<div data-add="${i}"></div>`).join("")}
     <div class="row"><button type="button" class="btn small" data-add-act="go">Add</button>
       <button type="button" class="btn small ghost" data-add-act="cancel">Cancel</button></div>`;
+  batch.forEach((_, i) => renderPending(i));
+  checkPending(batch);
+}
+
+async function checkPending(batch) {
+  for (const [i, item] of batch.entries()) {
+    try {
+      if (item.file.size > MAX_FILE) throw new Error("It is larger than 30 MB.");
+      const fd = new FormData(); fd.append("file", item.file);
+      item.duplicates = (await api("/api/v1/art/check", { method: "POST", body: fd })).duplicates;
+    } catch (e) { item.error = e.message; }
+    item.checking = false;
+    if (pending !== batch) return;  // cancelled, or other files were chosen
+    renderPending(i);
+  }
+}
+
+// One picture at a time, so that redrawing it keeps the choices made for the others.
+function renderPending(i) {
+  const item = pending[i], box = $("artPanel").querySelector(`[data-add="${i}"]`);
+  const name = esc(item.file.name);
+  if (item.skipped) box.innerHTML = "";
+  else if (item.checking) box.innerHTML = `<div class="help-line">${name}: checking…</div>`;
+  else if (item.error) box.innerHTML = `<div class="add-note bad">${name} can't be added. ${esc(item.error)}</div>`;
+  else {
+    const same = item.duplicates.length && !item.anyway ? `<div class="add-note warn">${name} looks like "${esc(item.duplicates[0].title)}", which you already have.
+      <button type="button" class="btn small" data-dup="skip">Skip it</button><button type="button" class="btn small" data-dup="add">Add anyway</button></div>` : "";
+    box.innerHTML = `${same}<div class="help-line">${name}</div>${fitChoice(item.url, art.default_fit, 0.5)}`;
+    setupCrops(box);
+  }
 }
 
 function dropPending() {
@@ -819,17 +951,26 @@ function dropPending() {
 }
 
 async function uploadPending() {
+  if (pending.some((item) => item.checking)) return artMsg("Still checking the pictures…");
+  if (pending.some((item) => !item.error && !item.skipped && item.duplicates.length && !item.anyway))
+    return artMsg("Choose Skip it or Add anyway for the pictures you already have.", true);
   const folder = $("addFolder").value;
-  const items = pending.map((item, i) => ({ file: item.file, fit: $("artPanel").querySelector(`[data-add="${i}"] .fit-opt.on`).dataset.fit }));
+  const items = pending.flatMap((item, i) => {
+    if (item.error || item.skipped) return [];
+    const box = $("artPanel").querySelector(`[data-add="${i}"]`);
+    return [{ file: item.file, fit: box.querySelector(".fit-opt.on").dataset.fit, crop: box.querySelector(".crop").dataset.crop }];
+  });
   dropPending();
-  for (const { file, fit } of items) {
+  artMsg("");
+  for (const { file, fit, crop } of items) {
     artMsg(`Uploading ${file.name}…`);
     const fd = new FormData();
-    fd.append("file", file); fd.append("folder", folder); fd.append("fit", fit);
+    fd.append("file", file); fd.append("folder", folder); fd.append("fit", fit); fd.append("crop", crop);
     try { await api("/api/v1/art", { method: "POST", body: fd }); artMsg(""); }
     catch (e) { artMsg(`Upload of ${file.name} failed: ${e.message}`, true); break; }
   }
   artView = folder || artView;
+  inTrash = false;
   await loadArt();
 }
 
@@ -870,7 +1011,8 @@ function bindPaintings() {
     if (bulkBusy) return;
     if ("newFolder" in button.dataset) return folderAction("new");
     if ("select" in button.dataset) picking = true;
-    else artView = button.dataset.folder;
+    else if ("trash" in button.dataset) { inTrash = true; picking = false; }
+    else { artView = button.dataset.folder; inTrash = false; }
     picked = new Set();
     editing = null;
     renderArt();
@@ -901,14 +1043,22 @@ function bindPaintings() {
     if (button) folderAction(button.dataset.folderAct);
   };
   $("artPanel").onclick = (e) => {
+    const tile = e.target.closest(".fit-opt");
+    if (tile) return pickFit(tile);
     const button = e.target.closest("button");
     if (!button) return;
-    if (button.dataset.fit) pickFit(button);
-    else if (button.dataset.addAct === "go") uploadPending();
-    else dropPending();
+    if (button.dataset.dup) {
+      const i = Number(button.closest("[data-add]").dataset.add);
+      pending[i][button.dataset.dup === "skip" ? "skipped" : "anyway"] = true;
+      artMsg("");
+      renderPending(i);
+    } else if (button.dataset.addAct === "go") uploadPending();
+    else { artMsg(""); dropPending(); }
   };
   const list = $("artList");
   list.onclick = (e) => {
+    const trash = e.target.closest("[data-trash-act]");
+    if (trash) return trashAction(trash.closest("[data-trashed]"), trash.dataset.trashAct);
     const row = e.target.closest("[data-id]");
     if (!row) return;
     if (picking) {
@@ -918,8 +1068,9 @@ function bindPaintings() {
       return renderArt();
     }
     if (e.target.tagName === "IMG") return zoom(artUrl(row.dataset.id) + "/image");
+    const tile = e.target.closest(".fit-opt");
+    if (tile) return pickFit(tile);
     const button = e.target.closest("button");
-    if (button?.dataset.fit) return pickFit(button);
     if (button?.dataset.act) artAction(row, button.dataset.act);
   };
   list.onchange = async (e) => {

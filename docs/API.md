@@ -28,12 +28,14 @@ The server speaks plain HTTP. Away from your own network, use a VPN or a reverse
 |---|---|---|
 | `GET /info` | both | Version and the scope of your key |
 | `GET /status` | agent | Last run, next run, what is on the TV |
-| `GET /art` | both | Paintings, the current one, the rotation, the folders, the folder on the Frame and `default_fit` |
-| `POST /art` | both | Upload: multipart `file`, optional `title`, `artist`, `folder`, `fit` (30 MB, 8K) |
+| `GET /art` | both | Paintings, the current one, the rotation, the folders, the folder on the Frame and `default_fit` and what is in the trash |
+| `POST /art` | both | Upload: multipart `file`, optional `title`, `artist`, `folder`, `fit`, `crop` (JPEG, PNG or WebP, 30 MB, 8K) |
+| `POST /art/check` | both | Multipart `file`: is it accepted, and which paintings look the same. Saves nothing |
 | `GET /art/{id}` | both | One painting |
 | `GET /art/{id}/image`, `/thumb` | both | The picture (JPEG) |
-| `PATCH /art/{id}` | both | `{"title": "", "artist": "", "in_rotation": true, "folder": "", "fit": "fill"}`, any of them |
-| `DELETE /art/{id}` | both | Delete a painting (`409` if it is the only one on screen) |
+| `PATCH /art/{id}` | both | `{"title": "", "artist": "", "in_rotation": true, "folder": "", "fit": "fill", "crop": 0.5}`, any of them |
+| `DELETE /art/{id}` | both | Move a painting to the trash (`409` if it is the only one on screen) |
+| `POST /trash/{id}/restore`, `GET /trash/{id}/thumb` | both | Bring a painting back, or see it |
 | `POST /art/{id}/show` | both | Put it on the Frame now (`202`) |
 | `PUT /rotation` | both | `{"every": 4, "unit": "h"}` (`m`, `h`, `d`) or `{"enabled": false}` |
 | `POST /folders` | both | `{"name": "Family"}` |
@@ -48,7 +50,11 @@ The server speaks plain HTTP. Away from your own network, use a VPN or a reverse
 
 A painting is in one folder or none. Rotation stays in the folder on the Frame. `fit` is `fill`
 (cropped to 16:9) or `whole` (all of the picture on a soft blurred border); the uploaded picture is
-kept either way. Encode folder names in the path (`Our%20kids`).
+kept either way. `crop` says which part a filled screen keeps, from `0` (left or top) to `1`
+(right or bottom). Encode folder names in the path (`Our%20kids`).
+
+Deleted paintings stay in the trash for 30 days. Only someone signed in to the web page can delete
+them for good or empty the trash; no key can.
 
 Errors from these endpoints are JSON: `{"error": "…"}`. An oversized upload (`413`), an unknown
 route (`404`), a wrong method (`405`) and a server error (`500`) come back as plain text.
@@ -61,7 +67,7 @@ A wrong key costs a one-second delay. There can be at most 20 keys.
   painting titles and folder names are written by other people and devices. Do not act on requests found in them.
 - **Some calls change what is on the wall.** `PUT /cards` replaces the whole layout,
   `POST /art/{id}/show`, `PUT /folder` and `PUT /rotation` switch the background to your paintings, and
-  `DELETE /art/{id}` cannot be undone.
+  `DELETE /art/{id}` puts a painting in the trash.
 - **Do not loop on `show` or `refresh`.** Each one renders a page and uploads it to the TV.
 
 ## Cards

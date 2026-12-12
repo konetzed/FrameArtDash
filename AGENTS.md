@@ -41,6 +41,7 @@ A change must keep these true. `tests/test_security.py` checks most of them.
 - The Home Assistant token goes only to the Home Assistant origin.
 - A stored secret is never sent to a new address.
 - File names from a request are looked up in the directory listing, never joined to a path.
+- No key can delete a painting for good; `DELETE` under `/trash` needs the web session.
 - A signed-in request that changes something must come from the app's own origin.
 
 ## Conventions

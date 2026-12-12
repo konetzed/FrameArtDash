@@ -261,6 +261,7 @@ def test_a_reused_filename_starts_clean(tmp_path):
     name = library.add("a.jpg", _picture(size=(16, 9)), title="Old")
     library.update(name, in_rotation=False)
     library.delete(name)
+    library.purge(name)
     again = library.add("a.jpg", _picture(size=(16, 9)))
     assert again == name
     assert library.info(again) == {
@@ -269,6 +270,7 @@ def test_a_reused_filename_starts_clean(tmp_path):
         "in_rotation": True,
         "folder": "",
         "fit": "fill",
+        "crop": 0.5,
     }
 
 

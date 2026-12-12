@@ -46,6 +46,7 @@ def test_whole_picture_keeps_all_of_it_and_fill_crops(tmp_path):
         assert original.size == (300, 600)
 
     library.delete(name)
+    library.purge(name)
     assert list(library.dir.rglob("*.jpg")) == []
 
 
