@@ -654,7 +654,8 @@ function renderArt() {
   picked = new Set(shown.filter((p) => picked.has(p.id)).map((p) => p.id));
   if (!art.paintings.length) picking = false;
   renderPickBar(shown);
-  const about = (p) => [p.artist, p.fit === "whole" ? "whole picture" : "fills screen", artView ? "" : p.folder, p.current ? "on screen" : ""].filter(Boolean).join(" · ");
+  const about = (p) => [p.artist, p.fit === "whole" ? "whole picture" : "fills screen", artView ? "" : p.folder, p.current ? "on screen" : "",
+    art.rotation.enabled && p.id === art.rotation.next && !p.current ? "next up in rotation" : ""].filter(Boolean).join(" · ");
   $("artList").innerHTML = shown.length && picking ? shown.map((p) => `
     <div class="art-row pickable" data-id="${esc(p.id)}">
       <input type="checkbox" class="art-tick art-pick" form="none" ${picked.has(p.id) ? "checked" : ""} aria-label="Select ${esc(p.title)}">
