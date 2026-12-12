@@ -125,6 +125,21 @@
   .art-text small { display:block; color:var(--muted); }
   .art-text .inp { display:block; width:100%; margin-bottom:6px; }
   .art-foot { border-top:1px solid var(--line); padding-top:12px; }
+  .folders { margin-bottom:10px; gap:8px; }
+  .chip-btn { padding:5px 12px; border-radius:9px; border:1px solid var(--line2); background:transparent; color:var(--text); cursor:pointer; font-size:13px; }
+  .chip-btn:hover { border-color:var(--gold); }
+  .chip-btn.on { border-color:var(--gold); background:var(--gold-soft); color:var(--gold); }
+  .folder-acts { margin-bottom:12px; }
+  .folder-acts:empty { display:none; }
+  .fits { display:flex; flex-wrap:wrap; gap:10px; margin:6px 0; }
+  .fit-opt { display:flex; flex-direction:column; align-items:center; gap:4px; padding:6px; border-radius:9px; border:1px solid var(--line2); background:transparent; color:var(--text); cursor:pointer; font-size:13px; }
+  .fit-opt.on { border-color:var(--gold); box-shadow:0 0 0 1px var(--gold); }
+  .fit-tv { position:relative; display:block; width:176px; aspect-ratio:16/9; overflow:hidden; border-radius:4px; background:#000; }
+  .fit-tv img { position:absolute; inset:0; width:100%; height:100%; aspect-ratio:auto; object-fit:cover; border:0; border-radius:0; background:transparent; pointer-events:none; }
+  .fit-tv.whole .front { object-fit:contain; }
+  .fit-tv.whole .back { filter:blur(7px) brightness(.55); transform:scale(1.15); }
+  .add-panel { border:1px solid var(--line2); border-radius:10px; padding:12px; margin:12px 0; }
+  .add-panel[hidden] { display:none; }
   .token { margin-top:14px; }
   .token[hidden] { display:none; }
 
@@ -265,6 +280,7 @@
 const $ = (id) => document.getElementById(id);
 let schema = null, status = null, activeTab = null;
 let art = null, editing = null, seenCurrent;
+let artView = null, pending = [];  // folder being browsed; pictures waiting to be added
 let view = null, seenPreview = undefined;
 
 async function api(path, opts = {}) {
@@ -466,7 +482,7 @@ function fieldHtml(f, value, secretSet) {
     if (secretSet) input += `<div class="help"><span class="secret-state">● stored</span> · <a href="#" data-clear="${f.key}">remove</a></div>`;
   } else if (f.kind === "background") {
     return paintingsHtml(f);
-  } else if (f.kind === "rotation") {
+  } else if (f.kind === "rotation" || f.kind === "panel") {
     return "";  // part of the paintings panel
   } else {
     input = `<input type="${f.kind === "number" ? "number" : "text"}" step="any" id="${id}" data-key="${f.key}" value="${esc(value)}" placeholder="${esc(f.default)}">`;
@@ -525,6 +541,8 @@ function paintingsHtml(f) {
   return `<div class="art" id="art" style="grid-column:1/-1">
     <label>Paintings</label>
     <div class="help-line">Shown behind the picture when Background is "image". Changes here apply at once.</div>
+    <div class="row folders" id="artFolders"></div>
+    <div class="row folder-acts" id="folderActs"></div>
     <div class="row">
       <label class="check"><input type="checkbox" id="rotOn" form="none"> Rotate every</label>
       <input type="number" class="inp num" id="rotEvery" form="none" min="1" max="9999" step="1" value="4" aria-label="Interval">
@@ -534,9 +552,14 @@ function paintingsHtml(f) {
     </div>
     <div class="help-line" id="rotNext"></div>
     <div id="artList"></div>
+    <div class="add-panel" id="artPanel" hidden></div>
     <div class="row art-foot">
       <button class="btn small" type="button" id="artAdd">Upload painting</button>
       <input type="file" id="artFile" form="none" accept="image/jpeg,image/png,image/webp" multiple hidden>
+      <label class="check">New uploads
+        <select class="inp" id="defaultFit" form="none">
+          <option value="fill">Fill screen</option><option value="whole">Whole picture</option>
+        </select></label>
       <span class="msg" id="artMsg"></span>
     </div>
   </div>`;
@@ -564,24 +587,68 @@ async function loadArt() {
   renderArt();
 }
 
+function folderOptions(selected) {
+  return ["", ...art.folders.map((f) => f.name)].map((n) =>
+    `<option value="${esc(n)}" ${n === selected ? "selected" : ""}>${esc(n || "No folder")}</option>`).join("");
+}
+
+// The two ways a painting can meet a 16:9 screen, each shown with the picture itself.
+function fitChoice(src, fit) {
+  const tile = (value, label) => `
+    <button type="button" class="fit-opt${fit === value ? " on" : ""}" data-fit="${value}" aria-pressed="${fit === value}">
+      <span class="fit-tv ${value}">${value === "whole" ? `<img class="back" src="${esc(src)}" alt="">` : ""}<img class="front" src="${esc(src)}" alt=""></span>
+      ${label}
+    </button>`;
+  return `<div class="fits">${tile("fill", "Fill screen")}${tile("whole", "Whole picture")}</div>`;
+}
+
+function pickFit(button) {
+  for (const other of button.parentElement.children) {
+    other.classList.toggle("on", other === button);
+    other.setAttribute("aria-pressed", other === button);
+  }
+}
+
+function renderFolders() {
+  if (artView === null || (artView && !art.folders.some((f) => f.name === artView))) artView = art.folder;
+  const chip = (name, label, count) => `
+    <button type="button" class="chip-btn${name === artView ? " on" : ""}" data-folder="${esc(name)}" aria-pressed="${name === artView}">
+      ${esc(label)} ${count}${art.folders.length && name === art.folder ? " · on the Frame" : ""}
+    </button>`;
+  $("artFolders").innerHTML = chip("", "All", art.paintings.length)
+    + art.folders.map((f) => chip(f.name, f.name, f.count)).join("")
+    + `<button type="button" class="chip-btn" data-new-folder>+ New folder</button>`;
+  const show = artView !== art.folder
+    ? `<button type="button" class="btn small" data-folder-act="show">Show ${artView ? "this folder" : "all paintings"} on the Frame</button>` : "";
+  const manage = artView
+    ? `<button type="button" class="btn small" data-folder-act="rename">Rename folder</button>
+       <button type="button" class="btn small danger" data-folder-act="del">Delete folder</button>` : "";
+  $("folderActs").innerHTML = show + manage;
+}
+
 function renderArt() {
   const r = art.rotation;
   $("rotOn").checked = r.enabled;
   if (r.every && document.activeElement !== $("rotEvery")) { $("rotEvery").value = r.every; $("rotUnit").value = r.unit; }
   const titleOf = (id) => art.paintings.find((p) => p.id === id)?.title || "–";
   $("rotNext").textContent = r.enabled
-    ? `Next change ${fmtTime(r.next_change)}: ${titleOf(r.next)}. It happens on the first refresh after that.`
+    ? `Next change ${fmtTime(r.next_change)}: ${titleOf(r.next)}${art.folder ? `, from ${art.folder}` : ""}. It happens on the first refresh after that.`
     : "Rotation is off.";
+  $("defaultFit").value = art.default_fit;
+  renderFolders();
   if (editing) return;  // do not wipe what is being typed
-  $("artList").innerHTML = art.paintings.length ? art.paintings.map((p) => `
+  const shown = art.paintings.filter((p) => !artView || p.folder === artView);
+  const empty = art.paintings.length ? "Nothing in this folder yet. Upload here, or move a painting with its edit button."
+    : "No paintings yet. Upload one, or drop files here.";
+  $("artList").innerHTML = shown.length ? shown.map((p) => `
     <div class="art-row" data-id="${esc(p.id)}">
       <input type="checkbox" class="art-tick" form="none" ${p.in_rotation ? "checked" : ""} title="In rotation" aria-label="In rotation: ${esc(p.title)}">
-      <img src="${artUrl(p.id)}/thumb" alt="">
-      <div class="art-text">${esc(p.title)}<small>${esc([p.artist, p.current ? "on screen" : ""].filter(Boolean).join(" · "))}</small></div>
+      <img src="${artUrl(p.id)}/thumb?fit=${esc(p.fit)}" alt="">
+      <div class="art-text">${esc(p.title)}<small>${esc([p.artist, p.fit === "whole" ? "whole picture" : "fills screen", artView ? "" : p.folder, p.current ? "on screen" : ""].filter(Boolean).join(" · "))}</small></div>
       <button type="button" class="btn small" data-act="show">Show now</button>
-      <button type="button" class="btn small" data-act="edit" title="Edit title and artist" aria-label="Edit title and artist">✎</button>
+      <button type="button" class="btn small" data-act="edit" title="Edit title, artist, folder and fit" aria-label="Edit title, artist, folder and fit">✎</button>
       <button type="button" class="btn small danger" data-act="del" title="Delete" aria-label="Delete">✕</button>
-    </div>`).join("") : `<div class="art-row"><div class="art-text"><small>No paintings yet. Upload one, or drop files here.</small></div></div>`;
+    </div>`).join("") : `<div class="art-row"><div class="art-text"><small>${empty}</small></div></div>`;
 }
 
 function editRow(row, p) {
@@ -590,11 +657,15 @@ function editRow(row, p) {
     <div class="art-text">
       <input type="text" class="inp" form="none" data-f="title" maxlength="120" value="${esc(p.title)}" aria-label="Title" placeholder="Title">
       <input type="text" class="inp" form="none" data-f="artist" maxlength="120" value="${esc(p.artist)}" aria-label="Artist" placeholder="Artist">
+      <select class="inp" form="none" data-f="folder" aria-label="Folder">${folderOptions(p.folder)}</select>
+      ${fitChoice(artUrl(p.id) + "/image", p.fit)}
     </div>
     <button type="button" class="btn small" data-act="save">Save</button>
     <button type="button" class="btn small ghost" data-act="cancel">Cancel</button>`;
   row.querySelector("input").focus();
 }
+
+const reloadCanvas = () => { if (!$("cardsSection").hidden) window.FAD_editor.reload(); };
 
 async function artAction(row, act) {
   const id = row.dataset.id, p = art.paintings.find((x) => x.id === id);
@@ -606,11 +677,14 @@ async function artAction(row, act) {
       await api(artUrl(id) + "/show", { method: "POST" });
       usingImage(id);
       setTimeout(loadStatus, 300);
+      setTimeout(reloadCanvas, 300);
     } else if (act === "save") {
       const body = {};
       row.querySelectorAll("[data-f]").forEach((el) => (body[el.dataset.f] = el.value));
+      body.fit = row.querySelector(".fit-opt.on").dataset.fit;
       await api(artUrl(id), jsonBody("PATCH", body));
       editing = null;
+      if (p.current && body.fit !== p.fit) reloadCanvas();
     } else if (act === "cancel") {
       editing = null;
     } else if (act === "del") {
@@ -619,6 +693,80 @@ async function artAction(row, act) {
       artMsg("");
     }
   } catch (e) { artMsg(e.message, true); return; }
+  await loadArt();
+}
+
+async function folderAction(act) {
+  const url = "/api/v1/folders/" + encodeURIComponent(artView);
+  try {
+    if (act === "new") {
+      const name = prompt("Name of the new folder");
+      if (!name?.trim()) return;
+      await api("/api/v1/folders", jsonBody("POST", { name }));
+      artView = name.trim().replace(/\s+/g, " ");
+    } else if (act === "rename") {
+      const name = prompt("New name", artView);
+      if (!name?.trim() || name === artView) return;
+      await api(url, jsonBody("PATCH", { name }));
+      artView = name.trim().replace(/\s+/g, " ");
+    } else if (act === "del") {
+      if (!confirm(`Delete the folder ${artView}? Its paintings are kept.`)) return;
+      await api(url, { method: "DELETE" });
+      artView = "";
+    } else if (act === "show") {
+      await api("/api/v1/folder", jsonBody("PUT", { folder: artView }));
+      usingImage();
+      setTimeout(loadStatus, 300);
+      setTimeout(reloadCanvas, 300);
+    }
+    artMsg("");
+  } catch (e) { artMsg(e.message, true); return; }
+  editing = null;
+  await loadArt();
+}
+
+// Chosen files wait here until a folder and a fit have been picked for them.
+function chooseUploads(files) {
+  dropPending();
+  pending = files.map((file) => ({ file, url: URL.createObjectURL(file) }));
+  if (!pending.length) return;
+  const panel = $("artPanel");
+  panel.hidden = false;
+  panel.innerHTML = `
+    <div class="row"><strong>Add ${pending.length} painting${pending.length > 1 ? "s" : ""}</strong>
+      <label class="check">Folder <select class="inp" id="addFolder" form="none">${folderOptions(artView || "")}</select></label></div>
+    ${pending.map((item, i) => `<div data-add="${i}"><div class="help-line">${esc(item.file.name)}</div>${fitChoice(item.url, art.default_fit)}</div>`).join("")}
+    <div class="row"><button type="button" class="btn small" data-add-act="go">Add</button>
+      <button type="button" class="btn small ghost" data-add-act="cancel">Cancel</button></div>`;
+}
+
+function dropPending() {
+  pending.forEach((item) => URL.revokeObjectURL(item.url));
+  pending = [];
+  $("artPanel").hidden = true;
+  $("artPanel").innerHTML = "";
+}
+
+async function uploadPending() {
+  const folder = $("addFolder").value;
+  const items = pending.map((item, i) => ({ file: item.file, fit: $("artPanel").querySelector(`[data-add="${i}"] .fit-opt.on`).dataset.fit }));
+  dropPending();
+  for (const { file, fit } of items) {
+    artMsg(`Uploading ${file.name}…`);
+    const fd = new FormData();
+    fd.append("file", file); fd.append("folder", folder); fd.append("fit", fit);
+    try { await api("/api/v1/art", { method: "POST", body: fd }); artMsg(""); }
+    catch (e) { artMsg(`Upload of ${file.name} failed: ${e.message}`, true); break; }
+  }
+  artView = folder || artView;
+  await loadArt();
+}
+
+async function setDefaultFit() {
+  try {
+    await api("/api/v1/default-fit", jsonBody("PUT", { fit: $("defaultFit").value }));
+    artMsg("");
+  } catch (e) { artMsg(e.message, true); }
   await loadArt();
 }
 
@@ -632,34 +780,46 @@ async function setRotation() {
   await loadArt();
 }
 
-async function uploadArt(files) {
-  for (const file of files) {
-    artMsg(`Uploading ${file.name}…`);
-    const fd = new FormData(); fd.append("file", file);
-    try { await api("/api/v1/art", { method: "POST", body: fd }); artMsg(""); }
-    catch (e) { artMsg(`Upload of ${file.name} failed: ${e.message}`, true); break; }
-  }
-  await loadArt();
-}
-
 function bindPaintings() {
   const box = $("art");
   if (!box) return;
   editing = null;
+  pending = [];
   $("rotOn").onchange = setRotation;
+  $("defaultFit").onchange = setDefaultFit;
   for (const id of ["rotEvery", "rotUnit"]) $(id).onchange = () => $("rotOn").checked && setRotation();
   $("artAdd").onclick = () => $("artFile").click();
-  $("artFile").onchange = async (e) => { await uploadArt([...e.target.files]); e.target.value = ""; };
+  $("artFile").onchange = (e) => { chooseUploads([...e.target.files]); e.target.value = ""; };
   box.ondragover = (e) => { e.preventDefault(); box.classList.add("over"); };
   box.ondragleave = (e) => { if (!box.contains(e.relatedTarget)) box.classList.remove("over"); };
-  box.ondrop = (e) => { e.preventDefault(); box.classList.remove("over"); uploadArt([...e.dataTransfer.files]); };
+  box.ondrop = (e) => { e.preventDefault(); box.classList.remove("over"); chooseUploads([...e.dataTransfer.files]); };
+  $("artFolders").onclick = (e) => {
+    const button = e.target.closest("button");
+    if (!button) return;
+    if ("newFolder" in button.dataset) return folderAction("new");
+    artView = button.dataset.folder;
+    editing = null;
+    renderArt();
+  };
+  $("folderActs").onclick = (e) => {
+    const button = e.target.closest("[data-folder-act]");
+    if (button) folderAction(button.dataset.folderAct);
+  };
+  $("artPanel").onclick = (e) => {
+    const button = e.target.closest("button");
+    if (!button) return;
+    if (button.dataset.fit) pickFit(button);
+    else if (button.dataset.addAct === "go") uploadPending();
+    else dropPending();
+  };
   const list = $("artList");
   list.onclick = (e) => {
     const row = e.target.closest("[data-id]");
     if (!row) return;
     if (e.target.tagName === "IMG") return zoom(artUrl(row.dataset.id) + "/image");
-    const button = e.target.closest("[data-act]");
-    if (button) artAction(row, button.dataset.act);
+    const button = e.target.closest("button");
+    if (button?.dataset.fit) return pickFit(button);
+    if (button?.dataset.act) artAction(row, button.dataset.act);
   };
   list.onchange = async (e) => {
     if (!e.target.classList.contains("art-tick")) return;

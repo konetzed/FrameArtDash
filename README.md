@@ -39,6 +39,7 @@ FrameArtDash is a small Docker service for the Art Mode of a Samsung The Frame T
 - **Preview without the TV:** render exactly what would be uploaded (full 4K, plus the raw browser screenshot) while the TV is off. Saving settings always renders a fresh preview, and *test mode* keeps the TV out of it entirely.
 - **Live dashboards:** a Home Assistant long-lived access token is injected into the browser, so no login or OAuth is needed. Header and sidebar are hidden automatically.
 - **Any web page:** a generic mode with optional Basic Auth and extra HTTP headers.
+- **Your paintings:** upload pictures, sort them into folders such as fine art and family photos, and rotate within the folder on the Frame. Each picture either fills the screen or is shown whole on a soft border.
 - **Gallery look:** the sharp dashboard sits centered as a "canvas" with a drop shadow. The background is a blurred copy of the dashboard, an image you upload in the UI, or a gradient. An optional canvas texture is available.
 - **Only uploads on change:** a perceptual hash is compared with the last upload. If nothing relevant changed, nothing is sent, so the TV does not fade between identical images.
 - **Keeps the TV tidy:** the new image is selected first and the old one deleted afterwards. The image on screen is never deleted. Orphans from crashed runs are cleaned up at startup.
@@ -192,6 +193,7 @@ All settings are edited in the web UI and stored in `/data/settings.json` (keep 
 |---|---|---|
 | `STYLE` | `blur` | Background: `blur`, `image` or `gradient` |
 | `BG_IMAGE` | | Background image for `STYLE=image`: a painting uploaded in the UI. As an environment variable it may also be an absolute path |
+| `BG_FIT` | `fill` | How a new painting is shown: `fill` (cropped to the screen) or `whole` (on a soft border). Each painting can be changed afterwards |
 | `BG_ROTATE` | `off` | Change between the uploaded paintings: `off`, `cycle` (every refresh), `daily`, or a number with `m`, `h` or `d` such as `4h` |
 | `BG_GRADIENT` | `#20242e,#0b0d12` | Top and bottom color for `STYLE=gradient` |
 | `BLUR_RADIUS` | `60` | Blur strength for `STYLE=blur` |

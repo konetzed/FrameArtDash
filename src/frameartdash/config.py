@@ -17,7 +17,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from frameartdash.backgrounds import BackgroundError, Backgrounds, rotation_period
+from frameartdash.backgrounds import FITS, BackgroundError, Backgrounds, rotation_period
 
 log = logging.getLogger(__name__)
 
@@ -187,6 +187,7 @@ FIELDS: tuple[Field, ...] = (
     # Custom intervals live in their own key: 0.5.0 refuses to start on an unknown BG_ROTATE value,
     # but ignores unknown keys, so going back to it stays possible.
     Field("BG_ROTATE_EVERY", "Rotation interval", "Look", kind="rotation", help="Such as 30m, 4h or 2d."),
+    Field("BG_FIT", "Fit for new paintings", "Look", "fill", kind="panel", help="fill or whole"),
     Field("BG_GRADIENT", "Gradient colors", "Look", "#20242e,#0b0d12", help="Top,bottom"),
     Field("BLUR_RADIUS", "Blur radius", "Look", "60", kind="number", only="dashboard"),
     Field(
@@ -338,6 +339,7 @@ class Settings:
     style: str = "blur"
     bg_image: str = ""
     bg_rotate: str = "off"
+    bg_fit: str = "fill"
     bg_gradient: tuple[str, str] = ("#20242e", "#0b0d12")
     blur_radius: int = 60
     blur_brightness: float = 0.45
@@ -414,6 +416,13 @@ class Settings:
         name = Backgrounds(self.backgrounds_dir).pick(period, now or datetime.now().astimezone())
         return str(self.backgrounds_dir / name) if name else self.bg_image
 
+    def screen_bg_image(self, now: datetime | None = None) -> str:
+        """The file to draw for the current painting, framed as chosen for it."""
+        image = self.current_bg_image(now)
+        if not image:
+            return ""
+        return str(Backgrounds(self.backgrounds_dir).screen_file(image, self.output_size))
+
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Settings:
         """Build settings from a flat key/value mapping (environment or merged settings)."""
@@ -449,6 +458,9 @@ class Settings:
             rotation_period(rotate, 1)
         except BackgroundError as e:
             raise ConfigError(f"BG_ROTATE: {e}") from None
+        bg_fit = _str(env, "BG_FIT").lower() or "fill"
+        if bg_fit not in FITS:
+            raise ConfigError(f"BG_FIT must be one of {', '.join(FITS)}, got {bg_fit!r}")
         bg_image = _str(env, "BG_IMAGE")
         if bg_image and not os.path.isabs(bg_image):
             bg_image = str(data_dir / "backgrounds" / bg_image)
@@ -517,6 +529,7 @@ class Settings:
             style=style,
             bg_image=bg_image,
             bg_rotate=rotate,
+            bg_fit=bg_fit,
             bg_gradient=(gradient[0], gradient[1]),
             blur_radius=_int(env, "BLUR_RADIUS", minimum=0),
             blur_brightness=_float(env, "BLUR_BRIGHTNESS"),

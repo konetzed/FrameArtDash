@@ -445,15 +445,22 @@ async def upload_background(request: web.Request) -> web.Response:
         return _json_error("expected a 'file' field")
     data = await part.read(decode=False)
     try:
-        name = await asyncio.to_thread(request.app[BACKGROUNDS].add, part.filename or "background", data)
+        fit = request.app[SERVICE].settings.bg_fit
+        add = request.app[BACKGROUNDS].add
+        name = await asyncio.to_thread(add, part.filename or "background", data, fit=fit)
     except BackgroundError as e:
         return _json_error(str(e))
     return web.json_response({"name": name}, status=201)
 
 
 async def background_image(request: web.Request) -> web.FileResponse:
+    library = request.app[BACKGROUNDS]
     thumb = request.query.get("thumb") == "1"
-    return _file(request.app[BACKGROUNDS].path(request.match_info["name"], thumb=thumb))
+    path = library.path(request.match_info["name"], thumb=thumb)
+    if path and not thumb:  # the editor canvas shows the painting as it will be framed
+        size = request.app[SERVICE].settings.output_size
+        path = await asyncio.to_thread(library.screen_file, path, size)
+    return _file(path)
 
 
 # -- card layout ----------------------------------------------------------------

@@ -6,6 +6,7 @@ import base64
 import mimetypes
 from pathlib import Path
 
+from frameartdash.backgrounds import Backgrounds
 from frameartdash.cards.data import collect
 from frameartdash.cards.html import build_page
 from frameartdash.config import Settings
@@ -16,9 +17,12 @@ def background_css(settings: Settings, inline: bool) -> str:
     image = settings.current_bg_image()
     if settings.style == "image" and image:
         path = Path(image)
+        library = Backgrounds(settings.backgrounds_dir)
         if not inline and path.parent == settings.backgrounds_dir:
-            return f"url('/api/backgrounds/{path.name}')"
+            # The fit is in the address so the editor loads the new picture when it changes.
+            return f"url('/api/backgrounds/{path.name}?fit={library.info(path.name)['fit']}')"
         try:
+            path = library.screen_file(path, settings.output_size)
             data = path.read_bytes()
         except OSError:
             pass
