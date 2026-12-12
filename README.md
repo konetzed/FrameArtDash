@@ -78,7 +78,7 @@ Everything is configured in the browser: what is on the Frame right now, the las
 ```yaml
 services:
   frameartdash:
-    image: ghcr.io/cutzenfriend/frameartdash:latest
+    image: ghcr.io/konetzed/frameartdash:latest
     container_name: frameartdash
     restart: unless-stopped
     environment:
@@ -102,6 +102,8 @@ Open `http://<docker-host>:8080` and sign in with `ADMIN_PASSWORD`.
 2. **TV:** enter the IP address of the Frame and save. Turn the TV on, click **Start pairing**, and confirm **Allow** on the TV with the remote.
 3. **Look:** choose the background (blur, image or gradient). Upload your own background images by drag and drop.
 4. Click **Push to the Frame now**. After that, a new image is pushed every interval, but only if the dashboard has changed.
+
+If you change the Home Assistant or dashboard address, enter the token or basic-auth password again. Stored secrets are never sent to a new address.
 
 If `ADMIN_PASSWORD` is not set, a random password is generated on first start and stored in `/data/admin-password.txt` (readable only by the app user). It is not written to the log.
 
@@ -190,6 +192,7 @@ All settings are edited in the web UI and stored in `/data/settings.json` (keep 
 |---|---|---|
 | `STYLE` | `blur` | Background: `blur`, `image` or `gradient` |
 | `BG_IMAGE` | | Background image for `STYLE=image`: a file uploaded in the UI, or an absolute path |
+| `BG_ROTATE` | `off` | Change between the uploaded paintings: `off`, `cycle` (every refresh), `daily`, or a number with `m`, `h` or `d` such as `4h` |
 | `BG_GRADIENT` | `#20242e,#0b0d12` | Top and bottom color for `STYLE=gradient` |
 | `BLUR_RADIUS` | `60` | Blur strength for `STYLE=blur` |
 | `BLUR_BRIGHTNESS` | `0.45` | Brightness of the blurred background (1 = unchanged) |
@@ -243,6 +246,7 @@ Call `rest_command.frameartdash_refresh` when someone enters the room. A refresh
 | `GET /` | password | Web UI |
 | `POST /refresh` | API key | Start a cycle now (`202 Accepted`, or `409` if one is already running). Send the key as `Authorization: Bearer <key>`. |
 | `GET /healthz` | none | `200` while the scheduler runs |
+| `/api/v1/*` | API key or password | For agents and apps, see [AGENTS.md](AGENTS.md) |
 | `/api/*` | password | JSON API used by the web UI |
 
 The web UI uses a session cookie and plain HTTP. Put it behind a reverse proxy with TLS if you open it beyond your LAN.
