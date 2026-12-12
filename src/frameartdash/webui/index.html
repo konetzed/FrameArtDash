@@ -140,6 +140,13 @@
   .fit-tv.whole .back { filter:blur(7px) brightness(.55); transform:scale(1.15); }
   .add-panel { border:1px solid var(--line2); border-radius:10px; padding:12px; margin:12px 0; }
   .add-panel[hidden] { display:none; }
+  .folders .select-btn { margin-left:auto; }
+  .pick-bar { border:1px solid var(--gold); border-radius:10px; padding:10px 12px; margin:0 0 10px; }
+  .pick-bar[hidden] { display:none; }
+  .pick-bar .row + .row { margin-top:10px; }
+  .pick-bar .done-btn { margin-left:auto; }
+  .art-row.pickable { cursor:pointer; }
+  .art-row.pickable img { cursor:pointer; }
   .token { margin-top:14px; }
   .token[hidden] { display:none; }
 
@@ -281,6 +288,7 @@ const $ = (id) => document.getElementById(id);
 let schema = null, status = null, activeTab = null;
 let art = null, editing = null, seenCurrent;
 let artView = null, pending = [];  // folder being browsed; pictures waiting to be added
+let picking = false, picked = new Set(), bulkBusy = false;  // the Select mode
 let view = null, seenPreview = undefined;
 
 async function api(path, opts = {}) {
@@ -551,6 +559,7 @@ function paintingsHtml(f) {
       </select>
     </div>
     <div class="help-line" id="rotNext"></div>
+    <div class="pick-bar" id="pickBar" hidden></div>
     <div id="artList"></div>
     <div class="add-panel" id="artPanel" hidden></div>
     <div class="row art-foot">
@@ -617,7 +626,8 @@ function renderFolders() {
     </button>`;
   $("artFolders").innerHTML = chip("", "All", art.paintings.length)
     + art.folders.map((f) => chip(f.name, f.name, f.count)).join("")
-    + `<button type="button" class="chip-btn" data-new-folder>+ New folder</button>`;
+    + `<button type="button" class="chip-btn" data-new-folder>+ New folder</button>`
+    + (art.paintings.length && !picking ? `<button type="button" class="btn small select-btn" data-select>Select</button>` : "");
   const show = artView !== art.folder
     ? `<button type="button" class="btn small" data-folder-act="show">Show ${artView ? "this folder" : "all paintings"} on the Frame</button>` : "";
   const manage = artView
@@ -640,15 +650,75 @@ function renderArt() {
   const shown = art.paintings.filter((p) => !artView || p.folder === artView);
   const empty = art.paintings.length ? "Nothing in this folder yet. Upload here, or move a painting with its edit button."
     : "No paintings yet. Upload one, or drop files here.";
-  $("artList").innerHTML = shown.length ? shown.map((p) => `
+  // Only what is on the list can stay selected, so nothing unseen gets moved or deleted.
+  picked = new Set(shown.filter((p) => picked.has(p.id)).map((p) => p.id));
+  if (!art.paintings.length) picking = false;
+  renderPickBar(shown);
+  const about = (p) => [p.artist, p.fit === "whole" ? "whole picture" : "fills screen", artView ? "" : p.folder, p.current ? "on screen" : ""].filter(Boolean).join(" · ");
+  $("artList").innerHTML = shown.length && picking ? shown.map((p) => `
+    <div class="art-row pickable" data-id="${esc(p.id)}">
+      <input type="checkbox" class="art-tick art-pick" form="none" ${picked.has(p.id) ? "checked" : ""} aria-label="Select ${esc(p.title)}">
+      <img src="${artUrl(p.id)}/thumb?fit=${esc(p.fit)}" alt="">
+      <div class="art-text">${esc(p.title)}<small>${esc(about(p) + (p.in_rotation ? "" : " · not in rotation"))}</small></div>
+    </div>`).join("") : shown.length ? shown.map((p) => `
     <div class="art-row" data-id="${esc(p.id)}">
       <input type="checkbox" class="art-tick" form="none" ${p.in_rotation ? "checked" : ""} title="In rotation" aria-label="In rotation: ${esc(p.title)}">
       <img src="${artUrl(p.id)}/thumb?fit=${esc(p.fit)}" alt="">
-      <div class="art-text">${esc(p.title)}<small>${esc([p.artist, p.fit === "whole" ? "whole picture" : "fills screen", artView ? "" : p.folder, p.current ? "on screen" : ""].filter(Boolean).join(" · "))}</small></div>
+      <div class="art-text">${esc(p.title)}<small>${esc(about(p))}</small></div>
       <button type="button" class="btn small" data-act="show">Show now</button>
       <button type="button" class="btn small" data-act="edit" title="Edit title, artist, folder and fit" aria-label="Edit title, artist, folder and fit">✎</button>
       <button type="button" class="btn small danger" data-act="del" title="Delete" aria-label="Delete">✕</button>
     </div>`).join("") : `<div class="art-row"><div class="art-text"><small>${empty}</small></div></div>`;
+}
+
+function renderPickBar(shown) {
+  const bar = $("pickBar");
+  bar.hidden = !picking;
+  if (!picking) { bar.innerHTML = ""; return; }
+  const off = picked.size && !bulkBusy ? "" : "disabled";
+  const menu = (act, label, options) => `<select class="inp" form="none" data-bulk="${act}" aria-label="${label}" ${off}><option>${label}</option>${options}</select>`;
+  bar.innerHTML = `
+    <div class="row">
+      <label class="check"><input type="checkbox" class="art-tick" form="none" data-all ${shown.length && picked.size === shown.length ? "checked" : ""} ${shown.length ? "" : "disabled"}> Select all</label>
+      <span class="msg">${picked.size} selected</span>
+      <button type="button" class="btn small done-btn" data-done>Done</button>
+    </div>
+    <div class="row">
+      ${menu("folder", "Move to folder", folderOptions(null))}
+      ${menu("fit", "Set fit", `<option value="fill">Fill screen</option><option value="whole">Whole picture</option>`)}
+      ${menu("in_rotation", "Rotation", `<option value="true">Include</option><option value="false">Leave out</option>`)}
+      <button type="button" class="btn small danger" data-delete ${off}>Delete</button>
+    </div>`;
+}
+
+// One request per painting, so each gets the same checks as a single change.
+async function bulk(verb, request, ids) {
+  bulkBusy = true;
+  renderArt();
+  let failed = 0, reason = "";
+  for (const [i, id] of ids.entries()) {
+    artMsg(`${verb} ${i + 1} of ${ids.length}…`);
+    try { await request(id); } catch (e) { failed++; reason = e.message; }
+  }
+  bulkBusy = false;
+  await loadArt();
+  artMsg(failed ? `${failed} of ${ids.length} not changed: ${reason}` : "", true);
+}
+
+function bulkChange(field, value) {
+  const ids = [...picked];
+  const changesScreen = field === "fit" && art.paintings.some((p) => p.current && picked.has(p.id) && p.fit !== value);
+  return bulk("Updating", (id) => api(artUrl(id), jsonBody("PATCH", { [field]: value })), ids)
+    .then(() => changesScreen && reloadCanvas());
+}
+
+function bulkDelete() {
+  const n = picked.size;
+  if (!confirm(`Delete ${n} painting${n > 1 ? "s" : ""}? This cannot be undone.`)) return;
+  // The one on screen goes last, so the screen moves to a painting that is staying.
+  const current = new Set(art.paintings.filter((p) => p.current).map((p) => p.id));
+  const ids = [...picked].sort((a, b) => current.has(a) - current.has(b));
+  return bulk("Deleting", (id) => api(artUrl(id), { method: "DELETE" }), ids);
 }
 
 function editRow(row, p) {
@@ -796,10 +866,34 @@ function bindPaintings() {
   $("artFolders").onclick = (e) => {
     const button = e.target.closest("button");
     if (!button) return;
+    if (bulkBusy) return;
     if ("newFolder" in button.dataset) return folderAction("new");
-    artView = button.dataset.folder;
+    if ("select" in button.dataset) picking = true;
+    else artView = button.dataset.folder;
+    picked = new Set();
     editing = null;
     renderArt();
+  };
+  picking = false;
+  bulkBusy = false;
+  picked = new Set();
+  $("pickBar").onclick = (e) => {
+    const button = e.target.closest("button");
+    if (!button || bulkBusy) return;
+    if ("delete" in button.dataset) return bulkDelete();
+    picking = false;
+    picked = new Set();
+    artMsg("");
+    renderArt();
+  };
+  $("pickBar").onchange = (e) => {
+    const t = e.target;
+    if ("all" in t.dataset) {
+      picked = new Set(t.checked ? [...$("artList").querySelectorAll("[data-id]")].map((row) => row.dataset.id) : []);
+      return renderArt();
+    }
+    if (!t.dataset.bulk || t.selectedIndex === 0) return;
+    bulkChange(t.dataset.bulk, t.dataset.bulk === "in_rotation" ? t.value === "true" : t.value);
   };
   $("folderActs").onclick = (e) => {
     const button = e.target.closest("[data-folder-act]");
@@ -816,13 +910,19 @@ function bindPaintings() {
   list.onclick = (e) => {
     const row = e.target.closest("[data-id]");
     if (!row) return;
+    if (picking) {
+      if (bulkBusy) return e.preventDefault();
+      const id = row.dataset.id;
+      picked.has(id) ? picked.delete(id) : picked.add(id);
+      return renderArt();
+    }
     if (e.target.tagName === "IMG") return zoom(artUrl(row.dataset.id) + "/image");
     const button = e.target.closest("button");
     if (button?.dataset.fit) return pickFit(button);
     if (button?.dataset.act) artAction(row, button.dataset.act);
   };
   list.onchange = async (e) => {
-    if (!e.target.classList.contains("art-tick")) return;
+    if (picking || !e.target.classList.contains("art-tick")) return;
     try {
       await api(artUrl(e.target.closest("[data-id]").dataset.id), jsonBody("PATCH", { in_rotation: e.target.checked }));
       artMsg("");
