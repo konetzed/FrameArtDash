@@ -15,6 +15,18 @@ import aiohttp
 log = logging.getLogger(__name__)
 
 
+# A picture's Content-Type is written by whoever serves it, so only these exact values end up in the
+# card page.
+IMAGE_TYPES = {
+    "image/jpeg": "image/jpeg",
+    "image/jpg": "image/jpeg",
+    "image/png": "image/png",
+    "image/webp": "image/webp",
+    "image/gif": "image/gif",
+    "image/svg+xml": "image/svg+xml",  # inside <img> an SVG cannot run script
+}
+
+
 class HAError(RuntimeError):
     pass
 
@@ -144,9 +156,10 @@ class HAClient:
         except (aiohttp.ClientError, TimeoutError) as e:
             log.debug("Image %s failed: %s", path, e)
             return None
-        if not ctype.startswith("image/") or len(data) > 8 * 1024 * 1024:
+        mime = IMAGE_TYPES.get(ctype.strip().lower())
+        if mime is None or len(data) > 8 * 1024 * 1024:
             return None
-        return f"data:{ctype};base64,{base64.b64encode(data).decode()}"
+        return f"data:{mime};base64,{base64.b64encode(data).decode()}"
 
 
 # -- time zone ------------------------------------------------------------------

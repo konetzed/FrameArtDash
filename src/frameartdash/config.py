@@ -9,6 +9,7 @@ built-in default. Only ``ADMIN_PASSWORD``, ``HTTP_PORT``, ``DATA_DIR``,
 from __future__ import annotations
 
 import json
+import logging
 import os
 from dataclasses import dataclass, field
 from datetime import datetime, time
@@ -17,6 +18,8 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from frameartdash.backgrounds import BackgroundError, Backgrounds, rotation_period
+
+log = logging.getLogger(__name__)
 
 STYLES = ("blur", "image", "gradient")
 LAYOUTS = ("dashboard", "cards")
@@ -418,7 +421,8 @@ class Settings:
         data_dir = Path(_str(env, "DATA_DIR", "/data"))
 
         target_url = _str(env, "TARGET_URL")
-        if target_url and urlsplit(target_url).scheme not in ("http", "https"):
+        target = urlsplit(target_url)
+        if target_url and (target.scheme not in ("http", "https") or not target.hostname):
             raise ConfigError(f"TARGET_URL must be an http(s) URL, got {target_url!r}")
 
         ha_token = _str(env, "HA_TOKEN")
@@ -547,7 +551,8 @@ def _destination(values: dict[str, str], keys: tuple[str, ...]) -> tuple[str, st
         url = str(values.get(key) or "").strip()
         if url:
             parts = urlsplit(url)
-            return (parts.scheme.lower(), parts.netloc.lower()) if parts.netloc else None
+            # Without a host it cannot be compared, so it counts as a different address.
+            return (parts.scheme.lower(), parts.netloc.lower()) if parts.netloc else ("", url)
     return None
 
 
@@ -579,7 +584,17 @@ class SettingsStore:
             return {}
         except (OSError, json.JSONDecodeError) as e:
             raise ConfigError(f"Could not read {self.path}: {e}") from None
-        return {k: str(v) for k, v in raw.items() if k in FIELD_MAP}
+        values = {k: str(v) for k, v in raw.items() if k in FIELD_MAP}
+        image = values.get("BG_IMAGE", "")
+        if image and not self._own_painting(image):
+            log.warning("Ignoring BG_IMAGE in %s: it is not a painting in the data folder", self.path)
+            del values["BG_IMAGE"]
+        return values
+
+    def _own_painting(self, value: str) -> bool:
+        """A plain file name, or the full path of a file directly in the backgrounds folder."""
+        name = Path(value).name
+        return name not in ("", "..") and value in (name, str(self.data_dir / "backgrounds" / name))
 
     def merged(self, stored: dict[str, str] | None = None) -> dict[str, str]:
         return {**self.env, **(self.stored() if stored is None else stored)}
@@ -603,6 +618,11 @@ class SettingsStore:
                 stored.pop(key, None)
             else:
                 stored[key] = str(value).strip()
+        image = stored.get("BG_IMAGE", "")
+        if "BG_IMAGE" in changes and image and image != before.get("BG_IMAGE"):
+            library = Backgrounds(self.data_dir / "backgrounds")
+            if not (self._own_painting(image) and Path(image).name in library.list()):
+                raise ConfigError("BG_IMAGE: choose one of the uploaded paintings")
         _check_secret_destinations(before, self.merged(stored), changes)
         settings = Settings.from_env(self.merged(stored))
         self.data_dir.mkdir(parents=True, exist_ok=True)

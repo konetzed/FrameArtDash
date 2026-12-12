@@ -7,16 +7,19 @@ import collections
 import json
 import logging
 import os
+import re
 import signal
 import time
 from importlib import resources
+from urllib.parse import urlsplit
 
 from aiohttp import web
 
 from frameartdash import __version__, api_v1, frame as frame_mod
-from frameartdash.auth import COOKIE, SESSION_DAYS, Auth
+from frameartdash.auth import COOKIE, SESSION_DAYS, Auth, LoginThrottle
 from frameartdash.backgrounds import BackgroundError, Backgrounds
 from frameartdash.cards import page as cards_page
+from frameartdash.cards.html import CSP
 from frameartdash.cards.schema import schema_json
 from frameartdash.cards.store import LayoutError, LayoutStore
 from frameartdash.config import FIELDS, GROUPS, SECRET_KEYS, ConfigError, SettingsStore
@@ -89,11 +92,28 @@ def _page(name: str) -> str:
 # -- auth -------------------------------------------------------------------
 
 
+def _same_origin(request: web.Request) -> bool:
+    """Whether a state-changing request is not from another website or another port on this host.
+
+    Browsers send ``Origin`` with these; other clients need not. The cookie alone is not proof:
+    ``SameSite`` treats every port of a host as the same site.
+    """
+    origin = request.headers.get("Origin")
+    if origin is None:
+        return True
+    host = urlsplit(origin).netloc.lower()
+    # A reverse proxy that rewrites Host passes the public name in X-Forwarded-Host.
+    names = (request.headers.get(h, "").lower() for h in ("Host", "X-Forwarded-Host"))
+    return bool(host) and host in names
+
+
 @web.middleware
 async def auth_middleware(request: web.Request, handler):
     if request.path in PUBLIC or request.path.startswith("/static/"):
         return await handler(request)
     if request.app[AUTH].check_session(request.cookies.get(COOKIE)):
+        if request.method not in ("GET", "HEAD", "OPTIONS") and not _same_origin(request):
+            return _json_error("request came from another site", 403)
         return await handler(request)
     # Decided by the matched handler, not by the URL, so no path trick can widen a key.
     if scopes := getattr(request.match_info.handler, "fad_scopes", None):
@@ -118,9 +138,16 @@ async def login_page(request: web.Request) -> web.Response:
 
 async def login(request: web.Request) -> web.Response:
     form = await request.post()
+    throttle, address = request.app[THROTTLE], request.remote or ""
+    if throttle.blocked(address):
+        raise web.HTTPFound("/login?error=wait")
+    # No await between the check and the count, so parallel guesses cannot slip through.
     if not request.app[AUTH].check_password(str(form.get("password", ""))):
+        throttle.failed(address)
+        log.warning("Failed sign-in from %s", address)
         await asyncio.sleep(1)  # slow down guessing
         raise web.HTTPFound("/login?error=1")
+    throttle.succeeded(address)
     response = web.HTTPFound("/")
     response.set_cookie(
         COOKIE,
@@ -281,10 +308,43 @@ async def rotate_api_key(request: web.Request) -> web.Response:
     return _no_store(web.json_response({"api_key": request.app[AUTH].rotate_api_key()}))
 
 
+_ADDRESS = re.compile(r"""[a-zA-Z][a-zA-Z0-9+.-]*://[^\s'"<>]+""")
+
+
+def _without_credentials(url: str) -> str:
+    """``url`` without ``user:password``, query string and fragment."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return "<address>"
+    return f"{parts.scheme}://{parts.netloc.rpartition('@')[2]}{parts.path}"
+
+
+def _for_key(text: str, settings) -> str:
+    """An error message as an API key may see it: addresses stay, anything that logs in goes."""
+    # The configured addresses first: they may hold characters the pattern stops at.
+    for url in (settings.target_url, settings.ha_url):
+        if url:
+            text = text.replace(url, _without_credentials(url))
+    text = _ADDRESS.sub(lambda m: _without_credentials(m[0]), text)
+    password = settings.basic_auth[1] if settings.basic_auth else ""
+    for secret in (settings.ha_token, password, *settings.extra_headers.values()):
+        if len(secret) >= 4:
+            text = text.replace(secret, "…")
+    return text
+
+
 async def api_status(request: web.Request) -> web.Response:
     """The status without web-UI-only details, for ``/api/v1``."""
     full = json.loads((await status(request)).text)
-    return web.json_response({k: full[k] for k in api_v1.STATUS_FIELDS})
+    result = {k: full[k] for k in api_v1.STATUS_FIELDS}
+    # The preview names the dashboard URL; failure reasons are kept, minus anything secret.
+    if result["preview"]:
+        result["preview"] = {k: v for k, v in result["preview"].items() if k != "url"}
+    if result["last_result"]:
+        reason = _for_key(result["last_result"]["reason"], request.app[SERVICE].settings)
+        result["last_result"] = {**result["last_result"], "reason": reason}
+    return web.json_response(result)
 
 
 async def list_keys(request: web.Request) -> web.Response:
@@ -421,6 +481,9 @@ async def cards_schema(request: web.Request) -> web.Response:
     return web.json_response(schema_json())
 
 
+CANVAS_HEADERS = {"Content-Security-Policy": f"{CSP}; frame-ancestors 'self'"}
+
+
 async def canvas(request: web.Request) -> web.Response:
     """The card layout as the editor shows it (same HTML as the rendered picture)."""
     settings = request.app[SERVICE].settings
@@ -429,6 +492,7 @@ async def canvas(request: web.Request) -> web.Response:
             text="<body style='background:#111;color:#bbb;font:24px system-ui;display:grid;place-items:center;"
             "height:100vh;margin:0'>Enter the Home Assistant URL and token under Source first.</body>",
             content_type="text/html",
+            headers=CANVAS_HEADERS,
         )
     try:
         html, _ = await cards_page.build(settings, _layouts(request).load(), inline=False, edit=True)
@@ -439,8 +503,11 @@ async def canvas(request: web.Request) -> web.Response:
             text="<body style='background:#111;color:#d9826b;font:24px system-ui;padding:40px'>"
             "Could not load data from Home Assistant. See the log for the reason.</body>",
             content_type="text/html",
+            headers=CANVAS_HEADERS,
         )
-    return web.Response(text=html, content_type="text/html", headers={"Cache-Control": "no-store"})
+    return web.Response(
+        text=html, content_type="text/html", headers={**CANVAS_HEADERS, "Cache-Control": "no-store"}
+    )
 
 
 async def ha_entities(request: web.Request) -> web.Response:
@@ -454,7 +521,7 @@ async def ha_entities(request: web.Request) -> web.Response:
             async with HAClient(settings.ha_url, settings.ha_token) as ha:
                 states = await ha.states()
         except HAError as e:
-            return _json_error(str(e), 502)
+            return _json_error(_for_key(str(e), settings) if request.get("key") else str(e), 502)
         cache["data"] = sorted(
             (
                 {
@@ -500,12 +567,16 @@ async def refresh_with_key(request: web.Request) -> web.Response:
 # -- app ----------------------------------------------------------------------
 
 
+THROTTLE = web.AppKey("throttle", LoginThrottle)
+
+
 def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool = True) -> web.Application:
     app = web.Application(middlewares=[auth_middleware], client_max_size=30 * 1024 * 1024)
     app[SERVICE] = service
     app[STORE] = store
     app[AUTH] = auth
     app[BACKGROUNDS] = Backgrounds(service.settings.backgrounds_dir)
+    app[THROTTLE] = LoginThrottle()
     app[KEYS] = KeyStore(service.settings.data_dir / "keys.json")
     app[WEBSTATE] = {"pairing": {"state": "idle", "message": ""}}
 

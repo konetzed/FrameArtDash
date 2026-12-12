@@ -134,14 +134,14 @@ async def test_art_key_is_limited_to_paintings(client):
         assert (await client.request(method, path, headers=headers, json={})).status == 403, path
 
 
-async def test_agent_key_reads_cards_and_status_but_cannot_delete(client):
+async def test_agent_key_reads_cards_and_status_and_manages_paintings(client):
     headers = bearer(client, "agent")
     assert (await client.get("/api/v1/cards", headers=headers)).status == 200
     assert (await client.get("/api/v1/cards/schema", headers=headers)).status == 200
     status = await (await client.get("/api/v1/status", headers=headers)).json()
     assert "version" in status and "api_key_hint" not in status
     art = await upload(client, headers)
-    assert (await client.delete(f"/api/v1/art/{art['id']}", headers=headers)).status == 403
+    assert (await client.delete(f"/api/v1/art/{art['id']}", headers=headers)).status == 200
     bad = await client.put("/api/v1/cards", headers=headers, json=[1])
     assert bad.status == 400
 

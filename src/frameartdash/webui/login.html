@@ -35,7 +35,10 @@
   <button type="submit">Sign in</button>
 </form>
 <script>
-  if (new URLSearchParams(location.search).has("error")) document.getElementById("error").classList.add("show");
+  const why = new URLSearchParams(location.search).get("error");
+  const box = document.getElementById("error");
+  if (why === "wait") box.textContent = "Too many attempts. Try again in a few minutes.";
+  if (why !== null) box.classList.add("show");
 </script>
 </body>
 </html>

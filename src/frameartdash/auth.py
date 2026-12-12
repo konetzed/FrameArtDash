@@ -8,12 +8,44 @@ import logging
 import os
 import secrets
 import time
+from collections import deque
 from pathlib import Path
 
 log = logging.getLogger(__name__)
 
 COOKIE = "fad_session"
 SESSION_DAYS = 30
+
+
+def _bytes(text: str) -> bytes:
+    """Header text may hold undecodable bytes; comparing or hashing it must not raise."""
+    return text.encode("utf-8", "surrogateescape")
+
+
+class LoginThrottle:
+    """Failed sign-ins in the last few minutes, per address and altogether."""
+
+    WINDOW = 300
+    PER_ADDRESS = 10
+    OVERALL = 100
+
+    def __init__(self, clock=time.monotonic) -> None:
+        self.clock = clock
+        self._failures: deque[tuple[float, str]] = deque()
+
+    def blocked(self, address: str) -> bool:
+        cutoff = self.clock() - self.WINDOW
+        while self._failures and self._failures[0][0] <= cutoff:
+            self._failures.popleft()
+        if len(self._failures) >= self.OVERALL:
+            return True
+        return sum(a == address for _, a in self._failures) >= self.PER_ADDRESS
+
+    def failed(self, address: str) -> None:
+        self._failures.append((self.clock(), address))
+
+    def succeeded(self, address: str) -> None:
+        self._failures = deque(f for f in self._failures if f[1] != address)
 
 
 def _read_or_create(path: Path, factory) -> str:
@@ -54,10 +86,10 @@ class Auth:
         return "•" * 8 + self.api_key[-4:]
 
     def check_password(self, password: str) -> bool:
-        return hmac.compare_digest(password.encode(), self.password.encode())
+        return hmac.compare_digest(_bytes(password), _bytes(self.password))
 
     def check_api_key(self, key: str | None) -> bool:
-        return bool(key) and hmac.compare_digest(key.encode(), self.api_key.encode())
+        return bool(key) and hmac.compare_digest(_bytes(key), _bytes(self.api_key))
 
     def rotate_api_key(self) -> str:
         self.api_key = secrets.token_urlsafe(24)
@@ -67,7 +99,7 @@ class Auth:
     def _sign(self, payload: str) -> str:
         # The password is part of the key so changing ADMIN_PASSWORD logs everyone out.
         key = self._secret + self.password.encode()
-        return hmac.new(key, payload.encode(), hashlib.sha256).hexdigest()
+        return hmac.new(key, _bytes(payload), hashlib.sha256).hexdigest()
 
     def new_session(self) -> str:
         expires = str(int(time.time()) + SESSION_DAYS * 86400)
@@ -77,7 +109,7 @@ class Auth:
         if not value or "." not in value:
             return False
         expires, sig = value.split(".", 1)
-        if not hmac.compare_digest(sig, self._sign(expires)):
+        if not hmac.compare_digest(_bytes(sig), _bytes(self._sign(expires))):
             return False
         try:
             return int(expires) > time.time()

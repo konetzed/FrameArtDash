@@ -1,74 +1,51 @@
-# Using FrameArtDash from an agent or app
+# Working on FrameArtDash
 
-Base path: `/api/v1`. Send a key on every request:
+Instructions for coding agents. To drive a running FrameArtDash from software, see
+[docs/API.md](docs/API.md).
 
-```
-Authorization: Bearer fad_…
-```
-
-Create and revoke keys in the web UI. A key is shown once.
-
-| Scope | Can do |
-|---|---|
-| `agent` | Cards, entities, draft preview, status, refresh, paintings (no delete) |
-| `art` | Paintings only: list, upload, edit, delete, show, rotation |
-
-No key can read or change connection settings, secrets or other keys. An `agent` key can put any
-Home Assistant entity on a card and read it from a preview, so give it only to software you trust.
-
-The server speaks plain HTTP. Away from your own network, use a VPN or a reverse proxy with TLS.
-
-## Endpoints
-
-| Method and path | Scope | What it does |
-|---|---|---|
-| `GET /info` | both | Version and the scope of your key |
-| `GET /status` | agent | Last run, next run, what is on the TV |
-| `GET /art` | both | Paintings, the current one and the rotation |
-| `POST /art` | both | Upload: multipart `file`, optional `title`, `artist` (30 MB, 8K) |
-| `GET /art/{id}` | both | One painting |
-| `GET /art/{id}/image`, `/thumb` | both | The picture (JPEG) |
-| `PATCH /art/{id}` | both | `{"title": "", "artist": "", "in_rotation": true}`, any of them |
-| `DELETE /art/{id}` | art | Delete a painting |
-| `POST /art/{id}/show` | both | Put it on the Frame now (`202`) |
-| `PUT /rotation` | both | `{"every": 4, "unit": "h"}` (`m`, `h`, `d`) or `{"enabled": false}` |
-| `GET /cards`, `PUT /cards` | agent | The card layout. `PUT` replaces the whole layout |
-| `GET /cards/schema` | agent | Card types and their options |
-| `GET /entities` | agent | Home Assistant entities with current values |
-| `POST /preview` | agent | Render and return a JPEG; saves and uploads nothing |
-| `POST /refresh` | agent | Run a cycle now (`202`, or `409` if one is running) |
-
-Errors are JSON: `{"error": "…"}`.
-
-## Cards
-
-Positions and sizes are percentages of the picture (`x`, `y`, `w`, `h`). `GET /cards/schema` lists
-every type and option.
-
-```json
-{
-  "style": {"card_style": "glass", "scale": 100},
-  "cards": [
-    {"type": "date", "x": 2, "y": 3, "w": 22, "h": 9},
-    {"type": "text", "x": 72, "y": 80, "w": 26, "h": 16,
-     "options": {"text": "Inside {sensor.indoor_temperature}"}}
-  ]
-}
-```
-
-## Changing the layout safely
-
-1. `GET /cards` and keep the result, so you can put it back.
-2. Edit a copy and send it to `POST /preview` as `{"layout": …}`. Look at the picture.
-3. When it is right, `PUT /cards`. It goes to the TV on the next run, or right away with
-   `POST /refresh`.
-
-A saved layout replaces what is there, including edits made in the web editor in the meantime.
+## Setup and checks
 
 ```bash
-curl -s -H "Authorization: Bearer $FAD_KEY" -H "Content-Type: application/json" \
-  -d '{"layout": {"cards": [{"type": "date"}]}}' \
-  "http://frameartdash.local:8080/api/v1/preview?width=1280" -o preview.jpg
+pip install -e ".[dev]"
+ruff check .
+ruff format --check .
+pytest -q
 ```
 
-`POST /preview` also takes `"art": "<painting id>"` to try a layout on another painting.
+CI runs these three checks. Tests inject fake renderers and a fake Home Assistant, so they need no
+browser and no TV. `python tests/fake_ha_server.py 8124` serves that fake for trying the web UI.
+
+## Layout
+
+- `src/frameartdash/config.py`, settings: every option is a `Field` in `FIELDS`
+- `service.py`, one cycle: render, compare, upload; `frame.py` talks to the TV
+- `render.py`, headless Chromium; `compose.py`, the picture around a dashboard screenshot
+- `backgrounds.py`, uploaded paintings and rotation
+- `cards/`, card types (`schema.py`), stored layout (`store.py`), Home Assistant data (`data.py`) and
+  the page (`html.py`)
+- `web.py`, the web UI and its API; `api_v1.py`, the API for keys; `auth.py`, `keys.py`
+
+## Rules that keep it safe
+
+A change must keep these true. `tests/test_security.py` checks most of them.
+
+- Every value put into the card page is escaped, and the page keeps its content security policy: no
+  script, nothing loaded from other hosts.
+- A picture's type is taken from a fixed list, never copied from a response header.
+- Entity ids are validated before they are used in a Home Assistant request.
+- The web UI and API can select only uploaded paintings as a background.
+- Nothing under `/api/v1` changes connection settings or returns secrets or keys. Error text may
+  name an address, but goes through `_for_key` in `web.py` to remove anything that logs in.
+- A key's scope is decided by the matched handler, not the URL. Each route states its scopes in
+  `api_v1.add_routes`.
+- The Home Assistant token goes only to the Home Assistant origin.
+- A stored secret is never sent to a new address.
+- File names from a request are looked up in the directory listing, never joined to a path.
+- A signed-in request that changes something must come from the app's own origin.
+
+## Conventions
+
+- A new setting goes into `FIELDS`; a new card type into `cards/schema.py` plus a renderer in
+  `cards/html.py`.
+- Stored data must keep loading after an upgrade: repair or ignore a bad value, do not discard the file.
+- Do not log secrets. Do not add dependencies without discussing it first.

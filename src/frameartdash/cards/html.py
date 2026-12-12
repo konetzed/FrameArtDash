@@ -15,6 +15,11 @@ from frameartdash.cards.data import CardData, person_ids, visible
 from frameartdash.cards.i18n import BINARY, WEATHER_ICONS
 
 CANVAS = (1920, 1080)
+# The page needs no script and nothing from other hosts. 'self' is for the editor's fonts and paintings.
+CSP = (
+    "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; "
+    "base-uri 'none'; form-action 'none'"
+)
 PALETTE = ("var(--accent)", "#8fb6d9", "#9fd3a7", "#e59a8c", "#c3a8e6", "#e6d38a")
 FONTS = {
     "sans": "'Inter', 'Helvetica Neue', Arial, sans-serif",
@@ -681,7 +686,7 @@ def card_persons(card, o, data: CardData) -> str:
         name = entity_name(st, fallback=eid)
         home = (st or {}).get("state") == "home"
         pic = data.images.get(eid)
-        avatar = f'<img src="{pic}" alt="">' if pic else f"<span>{escape(name[:1].upper())}</span>"
+        avatar = f'<img src="{escape(pic)}" alt="">' if pic else f"<span>{escape(name[:1].upper())}</span>"
         label = f'<div class="pname">{escape(name)}</div>' if o.get("show_names", True) else ""
         state = (
             f'<div class="pstate">{escape(state_text(st, data))}</div>' if o.get("show_state", True) else ""
@@ -704,7 +709,9 @@ def card_media(card, o, data: CardData) -> str | None:
         return f'<div class="note">{icon("music-off")} {escape(data.locale["nothing_playing"])}</div>'
     cover = data.images.get(st["entity_id"]) if o.get("show_cover", True) else None
     art = (
-        f'<img class="cover" src="{cover}" alt="">' if cover else f'<div class="cover">{icon("music")}</div>'
+        f'<img class="cover" src="{escape(cover)}" alt="">'
+        if cover
+        else f'<div class="cover">{icon("music")}</div>'
     )
     artist = a.get("media_artist") or a.get("media_album_name") or ""
     return (
@@ -720,7 +727,7 @@ def card_camera(card, o, data: CardData) -> str:
         return _missing(o.get("entity") or "camera")
     fit = "contain" if o.get("fit") == "contain" else "cover"
     name = f'<div class="cam-name">{escape(entity_name(st))}</div>' if o.get("show_name", True) else ""
-    return f'<img class="cam" style="object-fit:{fit}" src="{img}" alt="">{name}'
+    return f'<img class="cam" style="object-fit:{fit}" src="{escape(img)}" alt="">{name}'
 
 
 def card_sun(card, o, data: CardData) -> str:
@@ -837,7 +844,9 @@ def build_page(layout: dict, data: CardData, background: str, inline_assets: boo
         ),
     )
     return (
-        "<!doctype html><html><head><meta charset='utf-8'><style>"
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        f'<meta http-equiv="Content-Security-Policy" content="{CSP}">'
+        "<style>"
         + _font_faces(inline_assets)
         + css
         + f"body{{background:{background}}}"

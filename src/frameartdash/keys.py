@@ -25,7 +25,7 @@ class KeyRejected(ValueError):
 
 def _digest(token: str) -> str:
     # The token is 256 random bits, so a plain hash is enough (no password stretching needed).
-    return hashlib.sha256(token.encode()).hexdigest()
+    return hashlib.sha256(token.encode("utf-8", "surrogateescape")).hexdigest()
 
 
 def _now() -> str:
