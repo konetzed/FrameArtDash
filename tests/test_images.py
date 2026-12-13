@@ -6,6 +6,7 @@
 import io
 from datetime import datetime, timedelta
 
+import pytest
 from aiohttp import FormData
 from PIL import Image, ImageCms, ImageDraw, JpegImagePlugin
 from test_api_v1 import _picture, bearer, client, login, upload  # noqa: F401
@@ -155,17 +156,67 @@ def test_upload_converts_a_color_profile_to_srgb(tmp_path):
         assert saved.getpixel((5, 5))[0] > 180
 
 
-def test_saved_painting_keeps_color_detail_and_drops_photo_data(tmp_path):
-    library = Backgrounds(tmp_path)
+def _jpeg(img: Image.Image, **options) -> bytes:
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", **options)
+    return buf.getvalue()
+
+
+def _camera_jpeg(**options) -> bytes:
+    """A JPEG carrying what a phone adds: camera details, a comment and more after the end."""
     exif = Image.Exif()
     exif[0x010F] = "SomeCamera"
-    buf = io.BytesIO()
-    Image.new("RGB", (160, 90), (10, 120, 200)).save(buf, "JPEG", exif=exif)
-    name = library.add("a.jpg", buf.getvalue(), fit="whole")
-    for path in (library.path(name), library.screen_file(library.path(name), (320, 180))):
-        with Image.open(path) as saved:
-            assert JpegImagePlugin.get_sampling(saved) == 0  # full color resolution
-            assert not saved.getexif()
+    with Image.open(io.BytesIO(_scene())) as scene:
+        return _jpeg(scene, exif=exif, comment=b"at home", **options) + b"hidden trailer"
+
+
+def _pixels(source) -> bytes:
+    with Image.open(source) as img:
+        return img.tobytes()
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {},
+        {"progressive": True},
+        {"subsampling": 0, "restart_marker_rows": 4},
+        {"icc_profile": ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()},
+    ],
+)
+def test_a_jpeg_that_needs_no_change_keeps_its_picture_data(tmp_path, options):
+    library = Backgrounds(tmp_path)
+    data = _camera_jpeg(**options)
+    path = library.path(library.add("a.jpg", data))
+    saved = path.read_bytes()
+    assert _pixels(path) == _pixels(io.BytesIO(data))  # not one value changed
+    assert len(saved) < len(data) and saved.endswith(b"\xff\xd9")
+    for gone in (b"SomeCamera", b"at home", b"hidden trailer"):
+        assert gone not in saved
+    with Image.open(path) as img:
+        assert img.info.get("icc_profile") == options.get("icc_profile")
+
+
+def test_a_jfif_thumbnail_is_not_kept(tmp_path):
+    library = Backgrounds(tmp_path)
+    plain = _scene()
+    assert plain[2:4] == b"\xff\xe0" and plain[4:6] == b"\x00\x10"
+    thumbnail = b"\x07\x08\x09"  # one pixel
+    head = b"\xff\xd8\xff\xe0\x00\x13" + plain[6:18] + b"\x01\x01" + thumbnail
+    saved = library.path(library.add("a.jpg", head + plain[20:])).read_bytes()
+    assert thumbnail not in saved[:40] and saved == plain
+
+
+def test_a_picture_that_needs_changing_is_saved_anew(tmp_path):
+    library = Backgrounds(tmp_path)
+    turned = Image.Exif()
+    turned[0x0112] = 6  # to be shown a quarter turn round
+    with Image.open(io.BytesIO(_scene())) as scene:
+        sideways = _jpeg(scene, exif=turned)
+    for data, size in ((sideways, (900, 600)), (_scene(1, fmt="PNG"), (600, 900))):
+        with Image.open(library.path(library.add("a.jpg", data))) as img:
+            assert img.format == "JPEG" and img.size == size and not img.getexif()
+            assert JpegImagePlugin.get_sampling(img) == 0  # full color resolution
 
 
 def test_upload_keeps_the_whole_name_as_the_title_and_the_time(tmp_path):

@@ -12,7 +12,16 @@ import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from PIL import Image, ImageCms, ImageEnhance, ImageFilter, ImageOps, UnidentifiedImageError
+from PIL import (
+    ExifTags,
+    Image,
+    ImageChops,
+    ImageCms,
+    ImageEnhance,
+    ImageFilter,
+    ImageOps,
+    UnidentifiedImageError,
+)
 
 from frameartdash.files import atomic_write
 
@@ -156,6 +165,68 @@ def open_picture(data: bytes) -> Image.Image:
         raise BackgroundError("Image is larger than 8K") from None
     except (UnidentifiedImageError, OSError) as e:
         raise BackgroundError(f"Not a supported image. {FORMAT_HINT} ({e})") from None
+
+
+# A marker inside compressed picture data: not a stuffed 0xFF, a restart or a fill byte.
+_NEXT_MARKER = re.compile(rb"\xff[^\x00\xd0-\xd7\xff]")
+# The kinds of JPEG every browser draws: baseline, extended and progressive.
+_DRAWABLE, _OTHER_FRAMES = (0xC0, 0xC1, 0xC2), (0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF)
+
+
+def _without_extras(data: bytes) -> bytes | None:
+    """The same JPEG picture data without metadata, or None if the file cannot be taken apart.
+
+    Camera and location details, comments and embedded thumbnails go, and so does whatever
+    follows the picture, such as a second frame or a motion clip.
+    """
+    if not data.startswith(b"\xff\xd8"):
+        return None
+    out, at, drawable = bytearray(data[:2]), 2, False
+    while at + 1 < len(data) and data[at] == 0xFF:
+        marker = data[at + 1]
+        if marker == 0xD9:  # the end of the picture
+            return bytes(out) + b"\xff\xd9" if drawable else None
+        if marker == 0xFF:  # padding
+            at += 1
+            continue
+        end = at + 2 + int.from_bytes(data[at + 2 : at + 4], "big")
+        if end < at + 4 or end > len(data) or marker in _OTHER_FRAMES:
+            return None
+        drawable = drawable or marker in _DRAWABLE
+        body = data[at + 4 : end]
+        if marker == 0xE0 and body.startswith(b"JFIF\x00") and len(body) >= 12:
+            out += b"\xff\xe0\x00\x10" + body[:12] + b"\x00\x00"  # without its thumbnail
+        elif (
+            not (0xE0 <= marker <= 0xEF or marker == 0xFE)
+            or (marker == 0xE2 and body.startswith(b"ICC_PROFILE\x00"))
+            or (marker == 0xEE and body.startswith(b"Adobe"))  # says how the colors are stored
+        ):
+            out += data[at:end]
+        at = end
+        if marker == 0xDA:  # the compressed picture runs up to the next marker
+            found = _NEXT_MARKER.search(data, at)
+            if not found:
+                return None
+            out += data[at : found.start()]
+            at = found.start()
+    return None
+
+
+def _as_uploaded(data: bytes, picture: Image.Image) -> bytes | None:
+    """The upload's own JPEG data, or None if the painting has to be saved anew.
+
+    ``picture`` is what ``open_picture`` made of it. Where that differs, because the file had
+    to be turned or its colors converted, or was no JPEG at all, the file cannot be kept.
+    """
+    with Image.open(io.BytesIO(data)) as img:
+        if img.format not in ("JPEG", "MPO") or img.mode != "RGB" or img.size != picture.size:
+            return None
+        if img.getexif().get(ExifTags.Base.Orientation, 1) in range(2, 9):
+            return None
+        changed = ImageChops.difference(img.convert("RGB"), picture).getextrema()
+    if max(highest for _, highest in changed) > 2:  # more than rounding
+        return None
+    return _without_extras(data)
 
 
 def difference_bits(img: Image.Image, size: int = 16) -> int:
@@ -531,7 +602,11 @@ class Backgrounds:
         try:
             # The thumbnail first: the painting counts as soon as its own file is there.
             _write_jpeg(frame_image(img, THUMB, fit, crop), self._thumb(name), 80)
-            _write_jpeg(img, self.dir / name, 95)
+            original = _as_uploaded(data, img)
+            if original is None:
+                _write_jpeg(img, self.dir / name, 95)
+            else:
+                atomic_write(self.dir / name, original)
             self._framed(name).unlink(missing_ok=True)
             # The painting's file name is shortened and lowercased; the title keeps it whole.
             title = _clean(title) or _clean(Path(filename).stem.replace("_", " "))

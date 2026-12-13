@@ -29,7 +29,7 @@ The server speaks plain HTTP. Away from your own network, use a VPN or a reverse
 | `GET /info` | both | Version and the scope of your key |
 | `GET /status` | agent | Last run, next run, what is on the TV |
 | `GET /art` | both | Paintings, the current one, the rotation, the folders, the folder on the Frame, `default_fit`, the `screen` size and what is in the trash |
-| `POST /art` | both | Upload: multipart `file`, optional `title`, `artist`, `folder`, `fit`, `crop` (JPEG, PNG or WebP, 30 MB, 8K) |
+| `POST /art` | both | Upload: multipart `file`, optional `title`, `artist`, `folder`, `fit`, `crop` (JPEG, PNG or WebP, 30 MB, 8K). An upright sRGB JPEG keeps its picture data as sent, without metadata; anything else is saved as a new JPEG |
 | `POST /art/check` | both | Multipart `file`: is it accepted, and which paintings look the same. Saves nothing |
 | `GET /art/{id}` | both | One painting, with its `width`, `height`, `bytes` and the time it was `added` |
 | `GET /art/{id}/image`, `/thumb` | both | The picture (JPEG) |
