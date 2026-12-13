@@ -22,7 +22,7 @@ def background_css(settings: Settings, inline: bool) -> str:
         if not inline and path.parent == settings.backgrounds_dir:
             # The framing is in the address so the editor loads the new picture when it changes.
             info = library.info(path.name)
-            return f"url('/api/backgrounds/{path.name}?fit={info['fit']}&crop={info['crop']}')"
+            return f"url('/api/backgrounds/{path.name}?zoom={info['zoom']}&crop={info['crop']}')"
         try:
             path = library.screen_file(path, settings.output_size)
             data = path.read_bytes()

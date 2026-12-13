@@ -132,8 +132,15 @@
   .folder-acts { margin-bottom:12px; }
   .folder-acts:empty { display:none; }
   .fits { display:flex; flex-wrap:wrap; gap:10px; margin:6px 0; }
-  .fit-opt { display:flex; flex-direction:column; align-items:center; gap:4px; padding:6px; border-radius:9px; border:1px solid var(--line2); background:transparent; color:var(--text); cursor:pointer; font-size:13px; }
-  .fit-opt.on { border-color:var(--gold); box-shadow:0 0 0 1px var(--gold); }
+  .zoom { display:flex; flex-direction:column; gap:4px; width:320px; max-width:100%; font-size:13px; }
+  .zoom-tv { position:relative; overflow:hidden; border-radius:4px; border:1px solid var(--line2); background:#000; }
+  .zoom-tv.movable { cursor:grab; touch-action:none; }
+  .zoom-tv.movable:active { cursor:grabbing; }
+  .zoom-tv img, .art-row .zoom-tv img { position:absolute; aspect-ratio:auto; max-width:none; border:0; border-radius:0; background:transparent; pointer-events:none; }
+  .zoom-tv .back { inset:0; width:100%; height:100%; object-fit:cover; filter:blur(7px) brightness(.55); transform:scale(1.15); }
+  .zoom-range { width:100%; accent-color:var(--gold); margin:4px 0 0; }
+  .zoom-ends { display:flex; justify-content:space-between; }
+  .zoom .fit-hint { text-align:center; }
   .fit-stats { flex:1; min-width:220px; border:1px solid var(--line2); border-radius:9px; padding:10px 14px; font-size:13px; }
   .fit-stats b { display:block; font:500 22px var(--serif); }
   .fit-stats span { display:block; color:var(--muted); margin-bottom:8px; }
@@ -142,10 +149,6 @@
   .fit-stats dd { margin:0; }
   .art-row.editing { justify-content:flex-end; }
   .art-row.editing .art-text { flex-basis:100%; }
-  .fit-tv { position:relative; display:block; width:176px; aspect-ratio:16/9; overflow:hidden; border-radius:4px; background:#000; }
-  .fit-tv img { position:absolute; inset:0; width:100%; height:100%; aspect-ratio:auto; object-fit:cover; border:0; border-radius:0; background:transparent; pointer-events:none; }
-  .fit-tv.whole .front { object-fit:contain; }
-  .fit-tv.whole .back { filter:blur(7px) brightness(.55); transform:scale(1.15); }
   .add-panel { border:1px solid var(--line2); border-radius:10px; padding:12px; margin:12px 0; }
   .add-panel[hidden] { display:none; }
   .folders .select-btn { margin-left:auto; }
@@ -157,10 +160,6 @@
   .art-row.pickable img { cursor:pointer; }
   .fit-label { background:none; border:0; padding:0; color:inherit; cursor:pointer; font-size:13px; }
   .fit-hint { font-size:11px; color:var(--faint); }
-  .crop { position:relative; width:176px; height:99px; overflow:hidden; border-radius:4px; cursor:grab; touch-action:none; background:#000; }
-  .crop:active { cursor:grabbing; }
-  .crop img { position:absolute; inset:0; width:100%; height:100%; aspect-ratio:auto; border:0; border-radius:0; background:transparent; pointer-events:none; }
-  .crop-win { position:absolute; box-sizing:border-box; border:2px solid var(--gold); box-shadow:0 0 0 999px rgba(0,0,0,.6); pointer-events:none; }
   .trash-btn { margin-left:auto; }
   .trash-btn + .select-btn { margin-left:0; }
   .add-note { border-radius:9px; padding:8px 10px; margin:6px 0; border:1px solid var(--line2); }
@@ -624,48 +623,46 @@ function folderOptions(selected) {
     `<option value="${esc(n)}" ${n === selected ? "selected" : ""}>${esc(n || "No folder")}</option>`).join("");
 }
 
-// The two ways a painting can meet a 16:9 screen, each shown with the picture itself.
-function fitChoice(src, fit, crop, extra = "") {
-  const tile = (value, label, picture, hint) => `
-    <div class="fit-opt${fit === value ? " on" : ""}" data-fit="${value}">
-      ${picture}
-      <button type="button" class="fit-label" aria-pressed="${fit === value}">${label}</button>
-      ${hint}
-    </div>`;
-  return `<div class="fits">${tile("fill", "Fill screen", `
-      <div class="crop" data-crop="${crop}" tabindex="0" role="slider" aria-label="Part of the picture to keep" aria-valuemin="0" aria-valuemax="100">
-        <img src="${esc(src)}" alt=""><span class="crop-win"></span>
-      </div>`, `<span class="fit-hint">Drag to choose what stays</span>`)}
-    ${tile("whole", "Whole picture", `<span class="fit-tv whole"><img class="back" src="${esc(src)}" alt=""><img class="front" src="${esc(src)}" alt=""></span>`, "")}${extra}</div>`;
+// A painting on the screen, anywhere from the whole picture (zoom 0) to filling it (1).
+function zoomControl(src, zoom, crop, extra = "") {
+  return `<div class="fits">
+    <div class="zoom" data-zoom="${zoom}" data-crop="${crop}">
+      <div class="zoom-tv" style="aspect-ratio:${art.screen[0]}/${art.screen[1]}" tabindex="0" role="slider" aria-label="Part of the picture to keep" aria-valuemin="0" aria-valuemax="100">
+        <img class="back" src="${esc(src)}" alt=""><img class="front" src="${esc(src)}" alt="">
+      </div>
+      <input type="range" class="zoom-range" form="none" min="0" max="100" step="1" value="${Math.round(zoom * 100)}" aria-label="Zoom">
+      <div class="zoom-ends">
+        <button type="button" class="fit-label" data-zoom-to="0">Whole picture</button>
+        <button type="button" class="fit-label" data-zoom-to="1">Fill screen</button>
+      </div>
+      <span class="fit-hint">Drag the picture to choose what stays</span>
+    </div>${extra}</div>`;
 }
 
-function pickFit(tile) {
-  for (const other of tile.parentElement.querySelectorAll(".fit-opt")) {
-    other.classList.toggle("on", other === tile);
-    other.querySelector(".fit-label").setAttribute("aria-pressed", other === tile);
-  }
-  const stats = tile.parentElement.querySelector(".fit-stats");
-  if (stats) stats.innerHTML = fitStats(art.paintings.find((p) => p.id === editing), tile.dataset.fit);
+// The picture's width and height as parts of the screen's, for a picture ``ratio`` times as wide.
+function framedSize(ratio, zoom) {
+  const whole = ratio > 1 ? [1, 1 / ratio] : [ratio, 1];
+  const filled = ratio > 1 ? [ratio, 1] : [1, 1 / ratio];
+  return whole.map((side, i) => side + zoom * (filled[i] - side));
 }
 
-// What the chosen fit does with this painting on this screen, and what is stored.
-function fitStats(p, fit) {
+// What the chosen zoom does with this painting on this screen, and what is stored.
+function fitStats(p, zoom) {
   if (!p) return "";
-  const [sw, sh] = art.screen, known = p.width && p.height;
-  const rows = [];
+  const [sw, sh] = art.screen, rows = [];
   let top = "", under = "";
-  if (known) {
-    const ratio = (p.width / p.height) / (sw / sh);
-    const covered = Math.round(Math.min(ratio, 1 / ratio) * 100), rest = 100 - covered;
-    const wider = ratio > 1;
-    if (fit === "whole") {
-      top = "All shown";
-      under = rest ? `Soft border on ${rest}% of the screen, at the ${wider ? "top and bottom" : "sides"}` : "It fills the screen";
-    } else {
-      top = `${covered}% shown`;
-      under = rest ? `${rest}% cut from ${wider ? "the sides" : "top and bottom"}` : "Nothing is cut";
-    }
-    const scale = (fit === "whole" ? Math.min : Math.max)(sw / p.width, sh / p.height);
+  if (p.width && p.height) {
+    const ratio = (p.width / p.height) / (sw / sh), [w, h] = framedSize(ratio, zoom);
+    const shown = Math.round(Math.min(1, 1 / w) * Math.min(1, 1 / h) * 100);
+    const border = 100 - Math.round(Math.min(1, w) * Math.min(1, h) * 100);
+    const parts = [];
+    if (shown < 100) parts.push(`${100 - shown}% cut from ${ratio > 1 ? "the sides" : "top and bottom"}`);
+    if (border) parts.push(`soft border on ${border}% of the screen`);
+    top = shown < 100 ? `${shown}% shown` : "All shown";
+    under = parts.join(", ") || "It fills the screen, nothing cut";
+    under = under[0].toUpperCase() + under.slice(1);
+    const least = Math.min(sw / p.width, sh / p.height), most = Math.max(sw / p.width, sh / p.height);
+    const scale = least + zoom * (most - least);
     rows.push(["Picture", `${p.width} × ${p.height}`]);
     rows.push([sw >= 3840 ? "On a 4K screen" : "On screen", scale > 1.02 ? `Enlarged ${scale.toFixed(1)}×` : "Full sharpness"]);
   }
@@ -675,41 +672,61 @@ function fitStats(p, fit) {
     <dl>${rows.map(([name, value]) => `<dt>${name}</dt><dd>${esc(value)}</dd>`).join("")}</dl>`;
 }
 
-// The window shows what a filled screen keeps. Only one direction is ever cut.
-function layoutCrop(box) {
-  const img = box.querySelector("img"), frame = box.querySelector(".crop-win");
-  if (!img.naturalWidth) return;
-  const scale = Math.min(176 / img.naturalWidth, 150 / img.naturalHeight);
-  box.style.width = img.naturalWidth * scale + "px";
-  box.style.height = img.naturalHeight * scale + "px";
-  const ratio = img.naturalWidth / img.naturalHeight / (16 / 9), crop = Number(box.dataset.crop);
-  const w = Math.min(1 / ratio, 1), h = Math.min(ratio, 1);
-  Object.assign(frame.style, { width: w * 100 + "%", height: h * 100 + "%",
-    left: crop * (1 - w) * 100 + "%", top: crop * (1 - h) * 100 + "%" });
-  box.setAttribute("aria-valuenow", Math.round(crop * 100));
-  box.parentElement.querySelector(".fit-hint").hidden = w > 0.99 && h > 0.99;
+// How much of the picture runs over the screen, across and down, in parts of the screen.
+function overflow(box) {
+  const img = box.querySelector(".front");
+  if (!img.naturalWidth) return null;
+  const [sw, sh] = art.screen;
+  const size = framedSize((img.naturalWidth / img.naturalHeight) / (sw / sh), Number(box.dataset.zoom));
+  return { size, over: size.map((side) => Math.max(side - 1, 0)) };
+}
+
+function layoutZoom(box) {
+  const framed = overflow(box);
+  if (!framed) return;
+  const crop = Number(box.dataset.crop), { size, over } = framed;
+  const [left, top] = size.map((side) => (side > 1 ? (1 - side) * crop : (1 - side) / 2));
+  Object.assign(box.querySelector(".front").style,
+    { width: size[0] * 100 + "%", height: size[1] * 100 + "%", left: left * 100 + "%", top: top * 100 + "%" });
+  const movable = Math.max(...over) > 0.005, tv = box.querySelector(".zoom-tv");
+  tv.classList.toggle("movable", movable);
+  tv.setAttribute("aria-valuenow", Math.round(crop * 100));
+  box.querySelector(".fit-hint").style.visibility = movable ? "" : "hidden";
 }
 
 function setCrop(box, value) {
   box.dataset.crop = Math.min(Math.max(value, 0), 1).toFixed(3);
-  layoutCrop(box);
+  layoutZoom(box);
 }
 
-function setupCrops(root) {
-  root.querySelectorAll(".crop").forEach((box) => {
-    const img = box.querySelector("img");
-    img.addEventListener("load", () => layoutCrop(box));
-    layoutCrop(box);
-    const drag = (e) => {
-      const r = box.getBoundingClientRect(), ratio = r.width / r.height / (16 / 9);
-      const size = Math.min(ratio > 1 ? 1 / ratio : ratio, 1);
-      if (size > 0.99) return;  // nothing is cut
-      const at = ratio > 1 ? (e.clientX - r.left) / r.width : (e.clientY - r.top) / r.height;
-      setCrop(box, (at - size / 2) / (1 - size));
+function setZoom(box, value) {
+  box.dataset.zoom = Math.min(Math.max(value, 0), 1);
+  box.querySelector(".zoom-range").value = Math.round(box.dataset.zoom * 100);
+  layoutZoom(box);
+  const stats = box.parentElement.querySelector(".fit-stats");
+  if (stats) stats.innerHTML = fitStats(art.paintings.find((p) => p.id === editing), Number(box.dataset.zoom));
+}
+
+function setupZooms(root) {
+  root.querySelectorAll(".zoom").forEach((box) => {
+    const img = box.querySelector(".front"), tv = box.querySelector(".zoom-tv");
+    img.addEventListener("load", () => layoutZoom(box));
+    layoutZoom(box);
+    box.querySelector(".zoom-range").oninput = (e) => setZoom(box, e.target.value / 100);
+    let from = null;
+    tv.onpointerdown = (e) => {
+      e.preventDefault(); tv.setPointerCapture(e.pointerId); tv.focus();
+      from = { x: e.clientX, y: e.clientY, crop: Number(box.dataset.crop) };
     };
-    box.onpointerdown = (e) => { e.preventDefault(); box.setPointerCapture(e.pointerId); box.focus(); drag(e); };
-    box.onpointermove = (e) => { if (box.hasPointerCapture(e.pointerId)) drag(e); };
-    box.onkeydown = (e) => {
+    tv.onpointermove = (e) => {
+      const framed = from && tv.hasPointerCapture(e.pointerId) && overflow(box);
+      if (!framed) return;
+      const [x, y] = framed.over, r = tv.getBoundingClientRect();
+      // Dragging the picture one way brings the other side of it into view.
+      if (x > 0.005) setCrop(box, from.crop - (e.clientX - from.x) / (x * r.width));
+      else if (y > 0.005) setCrop(box, from.crop - (e.clientY - from.y) / (y * r.height));
+    };
+    tv.onkeydown = (e) => {
       const step = { ArrowLeft: -0.05, ArrowUp: -0.05, ArrowRight: 0.05, ArrowDown: 0.05 }[e.key];
       if (!step) return;
       e.preventDefault();
@@ -757,7 +774,7 @@ function renderArt() {
   if (!art.paintings.length || inTrash) picking = false;
   renderPickBar(shown);
   if (inTrash) return renderTrash();
-  const about = (p) => [p.artist, p.fit === "whole" ? "whole picture" : "fills screen", artView ? "" : p.folder, p.current ? "on screen" : "",
+  const about = (p) => [p.artist, p.zoom >= 1 ? "fills screen" : p.zoom > 0 ? "zoomed part way" : "whole picture", artView ? "" : p.folder, p.current ? "on screen" : "",
     art.rotation.enabled && p.id === art.rotation.next && !p.current ? "next up in rotation" : ""].filter(Boolean).join(" · ");
   $("artList").innerHTML = shown.length && picking ? shown.map((p) => `
     <div class="art-row pickable" data-id="${esc(p.id)}">
@@ -844,7 +861,7 @@ async function bulk(verb, request, ids) {
 
 function bulkChange(field, value) {
   const ids = [...picked];
-  const changesScreen = field === "fit" && art.paintings.some((p) => p.current && picked.has(p.id) && p.fit !== value);
+  const changesScreen = field === "fit" && art.paintings.some((p) => p.current && picked.has(p.id) && p.zoom !== (value === "fill" ? 1 : 0));
   return bulk("Updating", (id) => api(artUrl(id), jsonBody("PATCH", { [field]: value })), ids)
     .then(() => changesScreen && reloadCanvas());
 }
@@ -866,11 +883,11 @@ function editRow(row, p) {
       <input type="text" class="inp" form="none" data-f="title" maxlength="120" value="${esc(p.title)}" aria-label="Title" placeholder="Title">
       <input type="text" class="inp" form="none" data-f="artist" maxlength="120" value="${esc(p.artist)}" aria-label="Artist" placeholder="Artist">
       <select class="inp" form="none" data-f="folder" aria-label="Folder">${folderOptions(p.folder)}</select>
-      ${fitChoice(artUrl(p.id) + "/image", p.fit, p.crop, `<div class="fit-stats" aria-live="polite">${fitStats(p, p.fit)}</div>`)}
+      ${zoomControl(artUrl(p.id) + "/image", p.zoom, p.crop, `<div class="fit-stats" aria-live="polite">${fitStats(p, p.zoom)}</div>`)}
     </div>
     <button type="button" class="btn small" data-act="save">Save</button>
     <button type="button" class="btn small ghost" data-act="cancel">Cancel</button>`;
-  setupCrops(row);
+  setupZooms(row);
   row.querySelector("input").focus();
 }
 
@@ -890,11 +907,11 @@ async function artAction(row, act) {
     } else if (act === "save") {
       const body = {};
       row.querySelectorAll("[data-f]").forEach((el) => (body[el.dataset.f] = el.value));
-      body.fit = row.querySelector(".fit-opt.on").dataset.fit;
-      body.crop = Number(row.querySelector(".crop").dataset.crop);
+      body.zoom = Number(row.querySelector(".zoom").dataset.zoom);
+      body.crop = Number(row.querySelector(".zoom").dataset.crop);
       await api(artUrl(id), jsonBody("PATCH", body));
       editing = null;
-      if (p.current && (body.fit !== p.fit || body.crop !== p.crop)) reloadCanvas();
+      if (p.current && (body.zoom !== p.zoom || body.crop !== p.crop)) reloadCanvas();
     } else if (act === "cancel") {
       editing = null;
     } else if (act === "del") {
@@ -976,8 +993,8 @@ function renderPending(i) {
   else {
     const same = item.duplicates.length && !item.anyway ? `<div class="add-note warn">${name} looks like "${esc(item.duplicates[0].title)}", which you already have.
       <button type="button" class="btn small" data-dup="skip">Skip it</button><button type="button" class="btn small" data-dup="add">Add anyway</button></div>` : "";
-    box.innerHTML = `${same}<div class="help-line">${name}</div>${fitChoice(item.url, art.default_fit, 0.5)}`;
-    setupCrops(box);
+    box.innerHTML = `${same}<div class="help-line">${name}</div>${zoomControl(item.url, art.default_fit === "whole" ? 0 : 1, 0.5)}`;
+    setupZooms(box);
   }
 }
 
@@ -996,14 +1013,15 @@ async function uploadPending() {
   const items = pending.flatMap((item, i) => {
     if (item.error || item.skipped) return [];
     const box = $("artPanel").querySelector(`[data-add="${i}"]`);
-    return [{ file: item.file, fit: box.querySelector(".fit-opt.on").dataset.fit, crop: box.querySelector(".crop").dataset.crop }];
+    const { zoom, crop } = box.querySelector(".zoom").dataset;
+    return [{ file: item.file, zoom, crop }];
   });
   dropPending();
   artMsg("");
-  for (const { file, fit, crop } of items) {
+  for (const { file, zoom, crop } of items) {
     artMsg(`Uploading ${file.name}…`);
     const fd = new FormData();
-    fd.append("file", file); fd.append("folder", folder); fd.append("fit", fit); fd.append("crop", crop);
+    fd.append("file", file); fd.append("folder", folder); fd.append("zoom", zoom); fd.append("crop", crop);
     try { await api("/api/v1/art", { method: "POST", body: fd }); artMsg(""); }
     catch (e) { artMsg(`Upload of ${file.name} failed: ${e.message}`, true); break; }
   }
@@ -1081,10 +1099,9 @@ function bindPaintings() {
     if (button) folderAction(button.dataset.folderAct);
   };
   $("artPanel").onclick = (e) => {
-    const tile = e.target.closest(".fit-opt");
-    if (tile) return pickFit(tile);
     const button = e.target.closest("button");
     if (!button) return;
+    if (button.dataset.zoomTo) return setZoom(button.closest(".zoom"), Number(button.dataset.zoomTo));
     if (button.dataset.dup) {
       const i = Number(button.closest("[data-add]").dataset.add);
       artMsg("");
@@ -1107,9 +1124,8 @@ function bindPaintings() {
       return renderPickBar([...list.querySelectorAll(".pickable")]);
     }
     if (e.target.tagName === "IMG") return zoom(artUrl(row.dataset.id) + "/image");
-    const tile = e.target.closest(".fit-opt");
-    if (tile) return pickFit(tile);
     const button = e.target.closest("button");
+    if (button?.dataset.zoomTo) return setZoom(button.closest(".zoom"), Number(button.dataset.zoomTo));
     if (button?.dataset.act) artAction(row, button.dataset.act);
   };
   list.onchange = async (e) => {

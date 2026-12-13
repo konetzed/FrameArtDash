@@ -232,3 +232,43 @@ def test_upload_keeps_the_whole_name_as_the_title_and_the_time(tmp_path):
     assert datetime.fromisoformat(added).tzinfo
     del meta["paintings"][name]["added"]  # as uploaded by an earlier version
     assert datetime.fromisoformat(library.details([name], meta)[name]["added"]).tzinfo
+
+
+def test_zoom_goes_from_the_whole_picture_to_a_filled_screen(tmp_path):
+    library = Backgrounds(tmp_path)
+    name = library.add("tall.png", _halves())  # 400 x 800, red above blue, on a 16:9 screen
+    path = tmp_path / name
+
+    def framed(zoom, crop=0.5):
+        library.update(name, zoom=zoom, crop=crop)
+        with Image.open(library.screen_file(path, (640, 360))) as img:
+            return img.convert("RGB")
+
+    def sharp_columns(img):  # the picture itself is brighter than the darkened border
+        return sum(max(img.getpixel((x, 90))) > 150 for x in range(640))
+
+    widths = [sharp_columns(framed(z)) for z in (0, 0.5, 0.9)]
+    assert abs(widths[0] - 180) <= 2 and abs(widths[1] - 410) <= 2 and abs(widths[2] - 594) <= 2
+    # Part way in, top and bottom run over the screen, and crop chooses what stays.
+    assert framed(0.5, crop=0).getpixel((320, 180))[0] > 150
+    assert framed(0.5, crop=1).getpixel((320, 180))[2] > 150
+    assert library.info(name)["fit"] == "whole"  # as an earlier version would show it
+    library.update(name, fit="whole")
+    assert library.info(name)["zoom"] == 0
+    library.update(name, fit="fill", crop=0.5)
+    assert library.info(name)["zoom"] == 1 and library.screen_file(path, (640, 360)) == path
+
+    other = library.add("b.png", _halves(), zoom=0.25)
+    assert library.info(other)["zoom"] == 0.25 and library.info(other)["fit"] == "whole"
+    assert library.info(library.add("c.png", _halves(), fit="whole"))["zoom"] == 0
+
+
+async def test_zoom_through_the_api(client):
+    headers = bearer(client, "art")
+    art = await upload(client, headers, "a.jpg", zoom="0.4")
+    assert art["zoom"] == 0.4 and art["fit"] == "whole"
+    url = f"/api/v1/art/{art['id']}"
+    changed = await (await client.patch(url, json={"zoom": 1}, headers=headers)).json()
+    assert changed["zoom"] == 1 and changed["fit"] == "fill" and changed["thumb"] != art["thumb"]
+    for bad in (1.5, -0.1, "0.5", True, None):
+        assert (await client.patch(url, json={"zoom": bad}, headers=headers)).status == 400

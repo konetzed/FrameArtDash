@@ -93,20 +93,32 @@ def next_change(period: int, now: datetime) -> datetime:
 # -- framing ---------------------------------------------------------------------------
 
 
-def frame_image(img: Image.Image, size: tuple[int, int], fit: str, crop: float = CENTER) -> Image.Image:
-    """``img`` at ``size``: cropped to fill it, or whole on a blurred, darkened copy of itself.
+def frame_image(img: Image.Image, size: tuple[int, int], zoom: float, crop: float = CENTER) -> Image.Image:
+    """``img`` at ``size``, from the whole picture (``zoom`` 0) to filling the screen (1).
 
-    ``crop`` says which part a filled screen keeps: 0 is the left or top edge, 1 the right or
-    bottom. Only one direction is ever cut, so one number is enough.
+    Below 1 the picture does not reach two of the edges, where a blurred, darkened copy of
+    itself shows. ``crop`` says which part is kept of what runs over the other two: 0 is the
+    left or top edge, 1 the right or bottom. Only one direction is ever cut, so one number is
+    enough.
     """
-    if fit != "whole":
+    if zoom >= 1:
         return ImageOps.fit(img, size, Image.Resampling.LANCZOS, centering=(crop, crop))
     # Blur a downscaled copy: looks the same and is much faster.
     small = (max(size[0] // 8, 1), max(size[1] // 8, 1))
     back = ImageOps.fit(img, small, Image.Resampling.LANCZOS)
     back = back.filter(ImageFilter.GaussianBlur(small[0] / 20))
     back = ImageEnhance.Brightness(back.resize(size, Image.Resampling.BICUBIC)).enhance(0.55)
-    front = ImageOps.contain(img, size, Image.Resampling.LANCZOS)
+    across, down = size[0] / img.width, size[1] / img.height
+    scale = min(across, down) + zoom * (max(across, down) - min(across, down))
+    scaled = (round(img.width * scale), round(img.height * scale))
+    shown = tuple(max(min(want, have), 1) for want, have in zip(scaled, size, strict=True))
+    # The part of the picture that lands on the screen.
+    kept = [
+        whole if want <= have else min(have / scale, whole)
+        for whole, want, have in zip(img.size, scaled, size, strict=True)
+    ]
+    left, top = ((whole - part) * crop for whole, part in zip(img.size, kept, strict=True))
+    front = img.resize(shown, Image.Resampling.LANCZOS, box=(left, top, left + kept[0], top + kept[1]))
     back.paste(front, ((size[0] - front.width) // 2, (size[1] - front.height) // 2))
     return back
 
@@ -300,6 +312,35 @@ def _folder_name(text: object) -> str:
     return name
 
 
+def zoom_level(value: object) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        number = math.nan
+    if not 0 <= number <= 1:
+        raise BackgroundError("zoom must be a number from 0 to 1")
+    return round(number, 3)
+
+
+def _stored_zoom(entry: dict) -> float:
+    """ "fit" says which end a painting is at; "zoom" is only kept for one that is in between."""
+    if entry.get("fit") != "whole":
+        return 1.0
+    try:
+        return zoom_level(entry.get("zoom", 0))
+    except BackgroundError:
+        return 0.0
+
+
+def _set_zoom(entry: dict, zoom: float) -> None:
+    # An in-between picture counts as "whole" for versions that know only the two ends.
+    entry["fit"] = "fill" if zoom >= 1 else "whole"
+    if 0 < zoom < 1:
+        entry["zoom"] = zoom
+    else:
+        entry.pop("zoom", None)
+
+
 def _stored_crop(entry: dict) -> float:
     try:
         return crop_position(entry.get("crop", CENTER))
@@ -390,6 +431,7 @@ class Backgrounds:
             "in_rotation": entry.get("in_rotation", True) is not False,
             "folder": entry.get("folder") if entry.get("folder") in meta["folders"] else "",
             "fit": "whole" if entry.get("fit") == "whole" else "fill",
+            "zoom": _stored_zoom(entry),
             "crop": _stored_crop(entry),
         }
 
@@ -402,12 +444,17 @@ class Backgrounds:
         folder: str | None = None,
         fit: str | None = None,
         crop: float | None = None,
+        zoom: float | None = None,
     ) -> bool:
         """Change a painting's details. Returns True if it now looks different on the screen."""
         if fit is not None and fit not in FITS:
             raise BackgroundError("fit must be fill or whole")
         if crop is not None:
             crop = crop_position(crop)
+        if zoom is not None:
+            zoom = zoom_level(zoom)
+        elif fit is not None:
+            zoom = 1.0 if fit == "fill" else 0.0
         with _META_LOCK:
             meta = self._meta()
             before = self.info(name, meta)
@@ -416,8 +463,8 @@ class Backgrounds:
             entry = meta["paintings"].setdefault(name, {})
             if folder is not None:
                 entry["folder"] = folder
-            if fit is not None:
-                entry["fit"] = fit
+            if zoom is not None:
+                _set_zoom(entry, zoom)
             if crop is not None:
                 entry["crop"] = crop
             if title is not None:
@@ -429,13 +476,11 @@ class Backgrounds:
             self._save_meta(meta)
             after = self.info(name, meta)
         # A whole picture looks the same wherever the crop is.
-        changed = before["fit"] != after["fit"] or (
-            after["fit"] == "fill" and before["crop"] != after["crop"]
-        )
+        changed = before["zoom"] != after["zoom"] or (after["zoom"] > 0 and before["crop"] != after["crop"])
         if changed:
             self._framed(name).unlink(missing_ok=True)
             with Image.open(self.dir / name) as img:
-                thumb = frame_image(img.convert("RGB"), THUMB, after["fit"], after["crop"])
+                thumb = frame_image(img.convert("RGB"), THUMB, after["zoom"], after["crop"])
             _write_jpeg(thumb, self._thumb(name), 80)
         return changed
 
@@ -556,7 +601,7 @@ class Backgrounds:
         if path.parent != self.dir or self.path(path.name) is None:
             return path
         info = self.info(path.name)
-        if info["fit"] == "fill" and info["crop"] == CENTER:
+        if info["zoom"] == 1 and info["crop"] == CENTER:
             return path  # drawn with a centered crop anyway
         framed = self._framed(path.name)
         framed.parent.mkdir(exist_ok=True)
@@ -567,7 +612,7 @@ class Backgrounds:
         except OSError:
             pass
         with Image.open(path) as img:
-            _write_jpeg(frame_image(img.convert("RGB"), size, info["fit"], info["crop"]), framed, 95)
+            _write_jpeg(frame_image(img.convert("RGB"), size, info["zoom"], info["crop"]), framed, 95)
         return framed
 
     def _name(self, filename: str) -> str:
@@ -588,10 +633,12 @@ class Backgrounds:
         folder: str = "",
         fit: str = "fill",
         crop: float = CENTER,
+        zoom: float | None = None,
     ) -> str:
         crop = crop_position(crop)
         if fit not in FITS:
             raise BackgroundError("fit must be fill or whole")
+        zoom = zoom_level((1.0 if fit == "fill" else 0.0) if zoom is None else zoom)
         if folder and folder not in self.folders():
             raise BackgroundError("No such folder")
         img = open_picture(data)
@@ -601,7 +648,7 @@ class Backgrounds:
             _RESERVED.add(self.dir / name)  # two uploads at once must not get the same name
         try:
             # The thumbnail first: the painting counts as soon as its own file is there.
-            _write_jpeg(frame_image(img, THUMB, fit, crop), self._thumb(name), 80)
+            _write_jpeg(frame_image(img, THUMB, zoom, crop), self._thumb(name), 80)
             original = _as_uploaded(data, img)
             if original is None:
                 _write_jpeg(img, self.dir / name, 95)
@@ -612,8 +659,8 @@ class Backgrounds:
             title = _clean(title) or _clean(Path(filename).stem.replace("_", " "))
             entry = {"title": title, "artist": _clean(artist), "folder": folder}
             entry = {k: v for k, v in entry.items() if v}
-            if fit != "fill":
-                entry["fit"] = fit
+            if zoom < 1:
+                _set_zoom(entry, zoom)
             if crop != CENTER:
                 entry["crop"] = crop
             entry |= {"width": img.width, "height": img.height, "sig": _pack_signature(signature(img))}

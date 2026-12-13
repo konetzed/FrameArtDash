@@ -270,6 +270,7 @@ def test_a_reused_filename_starts_clean(tmp_path):
         "in_rotation": True,
         "folder": "",
         "fit": "fill",
+        "zoom": 1.0,
         "crop": 0.5,
     }
 

@@ -228,10 +228,11 @@ async def check_art(request: web.Request) -> web.Response:
 
 
 async def upload_art(request: web.Request) -> web.Response:
-    """Multipart form: ``file`` and optionally ``title``, ``artist``, ``folder``, ``fit`` and ``crop``."""
+    """Multipart form: ``file`` and optionally ``title``, ``artist``, ``folder``, ``fit``, ``crop``
+    and ``zoom``."""
     if not request.content_type.startswith("multipart/"):
         return json_error("send multipart/form-data with a 'file' field")
-    text = {"title": "", "artist": "", "folder": "", "fit": "", "crop": ""}
+    text = {"title": "", "artist": "", "folder": "", "fit": "", "crop": "", "zoom": ""}
     filename, data = await _read_form(request, text)
     if data is None:
         return json_error("expected a 'file' field")
@@ -240,6 +241,7 @@ async def upload_art(request: web.Request) -> web.Response:
         library = request.app[BACKGROUNDS]
         text["fit"] = text["fit"] or request.app[SERVICE].settings.bg_fit
         text["crop"] = text["crop"] or CENTER
+        text["zoom"] = text["zoom"] or None  # not given: "fit" decides
         name = await asyncio.to_thread(library.add, filename, data, **text)
     except BackgroundError as e:
         return json_error(str(e))
@@ -251,11 +253,12 @@ async def upload_art(request: web.Request) -> web.Response:
 async def update_art(request: web.Request) -> web.Response:
     name = _known(request)
     body = await _body(request)
-    unknown = set(body) - {"title", "artist", "in_rotation", "folder", "fit", "crop"}
+    unknown = set(body) - {"title", "artist", "in_rotation", "folder", "fit", "crop", "zoom"}
     if unknown:
         return json_error(f"unknown field {sorted(unknown)[0]!r}")
-    if "crop" in body and type(body["crop"]) not in (int, float):
-        return json_error("crop must be a number from 0 to 1")
+    for field in ("crop", "zoom"):
+        if field in body and type(body[field]) not in (int, float):
+            return json_error(f"{field} must be a number from 0 to 1")
     if "in_rotation" in body and not isinstance(body["in_rotation"], bool):
         return json_error("in_rotation must be true or false")
     for field in ("title", "artist", "folder", "fit"):
