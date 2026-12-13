@@ -119,11 +119,11 @@ class Service:
     async def run_cycle(self, force: bool = False, upload: bool = True) -> CycleResult:
         """Run one cycle. ``force`` ignores the active hours and the diff check."""
         async with self.lock:
-            self._show_queued = False  # from here on the settings are being read
             try:
                 await asyncio.to_thread(Backgrounds(self.settings.backgrounds_dir).expire_trash)
             except OSError as e:
                 log.warning("Could not tidy the trash: %s", e)
+            self._show_queued = False  # from here on the settings are being read
             try:
                 result = await self._cycle(force=force, upload=upload)
             except Exception as e:

@@ -217,16 +217,24 @@ def _stored_crop(entry: dict) -> float:
         return CENTER
 
 
+def _is_painting_name(name: str) -> bool:
+    return name.endswith(".jpg") and not name.endswith(".thumb.jpg") and not name.startswith(".")
+
+
+def _empty_meta() -> dict:
+    return {"paintings": {}, "anchor": None, "folders": [], "shown": "", "trash": {}}
+
+
 class Backgrounds:
     def __init__(self, directory: Path) -> None:
         self.dir = directory
 
     def list(self) -> list[str]:
-        if not self.dir.is_dir():
+        try:
+            with os.scandir(self.dir) as entries:  # says what is a file without asking again
+                return sorted(e.name for e in entries if _is_painting_name(e.name) and e.is_file())
+        except (FileNotFoundError, NotADirectoryError):
             return []
-        return sorted(
-            p.name for p in self.dir.glob("*.jpg") if p.is_file() and not p.name.endswith(".thumb.jpg")
-        )
 
     # -- metadata (titles, folders, framing, rotation membership, "show now" position) --
 
@@ -246,24 +254,34 @@ class Backgrounds:
             pass
         except (OSError, ValueError, AttributeError) as e:
             log.warning("Ignoring unreadable %s: %s", self.dir / META_FILE, e)
-        return {"paintings": {}, "anchor": None, "folders": [], "shown": "", "trash": {}}
+            return {**_empty_meta(), "unreadable": True}
+        return _empty_meta()
 
     def _save_meta(self, meta: dict) -> None:
         self.dir.mkdir(parents=True, exist_ok=True)
+        if meta.pop("unreadable", False):
+            self._set_aside()
         atomic_write(self.dir / META_FILE, json.dumps(meta, indent=2, ensure_ascii=False))
+
+    def _set_aside(self) -> None:
+        """Keep the file that could not be read: it still holds the titles and folders."""
+        kept, n = self.dir / (META_FILE + ".bad"), 2
+        while kept.exists():
+            kept, n = self.dir / f"{META_FILE}.bad-{n}", n + 1
+        try:
+            os.replace(self.dir / META_FILE, kept)
+        except FileNotFoundError:
+            return
+        log.error("%s could not be read. It was kept as %s and a new one started.", META_FILE, kept)
 
     def _remember(self, facts: dict[str, dict]) -> None:
         """Keep what was just read from painting files, so it is not read again."""
         if not facts:
             return
         with _META_LOCK:
-            try:
-                json.loads((self.dir / META_FILE).read_text())
-            except FileNotFoundError:
-                pass
-            except (OSError, ValueError):
-                return  # never write over a file that could not be read
             meta = self._meta()
+            if meta.get("unreadable"):
+                return  # nothing worth replacing the file for
             for name, values in facts.items():
                 if (self.dir / name).is_file():
                     meta["paintings"].setdefault(name, {}).update(values)
@@ -445,7 +463,7 @@ class Backgrounds:
     def screen_file(self, path: str | Path, size: tuple[int, int]) -> Path:
         """The file to draw for ``path``: the painting itself, or its framed copy of ``size``."""
         path = Path(path)
-        if path.parent != self.dir or path.name not in self.list():
+        if path.parent != self.dir or self.path(path.name) is None:
             return path
         info = self.info(path.name)
         if info["fit"] == "fill" and info["crop"] == CENTER:
@@ -546,7 +564,12 @@ class Backgrounds:
         return found
 
     def path(self, name: str, thumb: bool = False) -> Path | None:
-        if name not in self.list():
+        # Still looked up in the directory listing, but without examining every other file.
+        try:
+            listed = _is_painting_name(name) and name in os.listdir(self.dir)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        if not listed or not (self.dir / name).is_file():
             return None
         return self._thumb(name) if thumb else self.dir / name
 
@@ -602,16 +625,16 @@ class Backgrounds:
     def restore(self, name: str) -> str | None:
         """Bring a painting back. Returns its name, or None if it is not in the trash."""
         with _META_LOCK:
-            path = self.trash_path(name)
-            if path is None:
+            meta = self._meta()
+            path = self.dir / "trash" / name
+            if name not in meta["trash"] or not path.is_file():
                 return None
             back = self._name(name) if (self.dir / name).exists() else name
-            thumb = self.trash_path(name, thumb=True)
+            thumb = path.with_name(self._thumb(name).name)
             os.replace(path, self.dir / back)
-            if thumb:
+            if thumb.is_file():
                 os.replace(thumb, self._thumb(back))
-            meta = self._meta()
-            entry = meta["trash"].pop(name, {})
+            entry = meta["trash"].pop(name)
             entry.pop("deleted", None)
             if entry.get("folder") not in meta["folders"]:
                 entry.pop("folder", None)

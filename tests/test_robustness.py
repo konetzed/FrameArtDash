@@ -6,6 +6,7 @@
 import asyncio
 import dataclasses
 import json
+import os
 import struct
 import zlib
 
@@ -16,6 +17,7 @@ from test_api_v1 import _picture, bearer, client, login, upload  # noqa: F401
 from frameartdash.backgrounds import Backgrounds
 from frameartdash.cards.store import LayoutStore, normalize
 from frameartdash.config import ConfigError, Settings, SettingsStore
+from frameartdash.files import atomic_write
 from frameartdash.service import CycleResult, Service
 
 
@@ -158,3 +160,64 @@ async def test_many_show_requests_queue_one_cycle(tmp_path, monkeypatch):
     assert ran == [asked[-1]]
     await service.show_now(settings)  # and the next request runs again
     assert len(ran) == 2
+
+
+async def test_one_painting_is_looked_up_without_scanning_them_all(client, monkeypatch):
+    headers = bearer(client, "art")
+    for i in range(6):
+        art = await upload(client, headers, f"s{i}.jpg")
+    await client.put("/api/v1/rotation", json={"every": 4, "unit": "h"}, headers=headers)
+    scans, reads = [], []
+    listing, meta = Backgrounds.list, Backgrounds._meta
+    monkeypatch.setattr(Backgrounds, "list", lambda self: scans.append(1) or listing(self))
+    monkeypatch.setattr(Backgrounds, "_meta", lambda self: reads.append(1) or meta(self))
+
+    assert (await client.get(art["thumb"], headers=headers)).status == 200
+    assert scans == [] and reads == []
+
+    resp = await client.patch(f"/api/v1/art/{art['id']}", json={"title": "New"}, headers=headers)
+    assert resp.status == 200
+    assert len(scans) <= 2 and len(reads) <= 4
+
+
+def test_only_paintings_are_found_by_name(tmp_path):
+    library = Backgrounds(tmp_path)
+    name = library.add("a.jpg", _picture())
+    assert library.path(name) == tmp_path / name
+    for other in ("a.thumb.jpg", "art.json", "../a.jpg", f"./{name}", str(tmp_path / name), ""):
+        assert library.path(other) is None, other
+
+
+def test_an_unreadable_art_json_is_kept_when_something_is_saved(tmp_path):
+    library = Backgrounds(tmp_path)
+    name = library.add("a.jpg", _picture(), title="Keep this title")
+    meta_file = tmp_path / "art.json"
+    broken = meta_file.read_text().rstrip().removesuffix("}")
+    meta_file.write_text(broken)
+
+    assert library.list() == [name]
+    library.details(*library.snapshot())  # listing leaves the file alone
+    assert meta_file.read_text() == broken
+
+    library.update(name, in_rotation=False)
+    assert (tmp_path / "art.json.bad").read_text() == broken
+    assert json.loads(meta_file.read_text())["paintings"][name] == {"in_rotation": False}
+
+
+def test_capture_size_is_limited_as_a_whole(tmp_path):
+    store = SettingsStore({"DATA_DIR": str(tmp_path)})
+    store.update({"DEVICE_SCALE": "2"})
+    for changes in ({"DEVICE_SCALE": "8"}, {"VIEWPORT": "7680x4320"}):
+        with pytest.raises(ConfigError, match="8K"):
+            store.update(changes)
+
+
+def test_written_files_follow_the_umask(tmp_path):
+    old = os.umask(0o077)
+    try:
+        atomic_write(tmp_path / "plain", "x")
+        atomic_write(tmp_path / "shared", "x", mode=0o644)
+    finally:
+        os.umask(old)
+    assert (tmp_path / "plain").stat().st_mode & 0o777 == 0o600
+    assert (tmp_path / "shared").stat().st_mode & 0o777 == 0o644

@@ -81,11 +81,11 @@ async def info(request: web.Request) -> web.Response:
 # -- paintings ---------------------------------------------------------------------------
 
 
-def _current(request: web.Request) -> str | None:
+def _current(request: web.Request, snapshot: tuple[list[str], dict] | None = None) -> str | None:
     settings = request.app[SERVICE].settings
-    if settings.style != "image" or not settings.current_bg_image():
+    if settings.style != "image" or not (image := settings.current_bg_image(snapshot=snapshot)):
         return None
-    return Path(settings.current_bg_image()).name
+    return Path(image).name
 
 
 def _keep_current(request: web.Request, shown: str | None) -> None:
@@ -113,8 +113,8 @@ def _painting(name: str, current: str | None, library, meta: dict, details: dict
 
 def _one(request: web.Request, name: str) -> dict:
     library = request.app[BACKGROUNDS]
-    _, meta = library.snapshot()
-    return _painting(name, _current(request), library, meta, library.details([name], meta))
+    names, meta = snapshot = library.snapshot()
+    return _painting(name, _current(request, snapshot), library, meta, library.details([name], meta))
 
 
 def _rotation(request: web.Request, snapshot: tuple[list[str], dict] | None = None) -> dict:
@@ -146,8 +146,8 @@ def _folders(request: web.Request, snapshot: tuple[list[str], dict] | None = Non
 async def list_art(request: web.Request) -> web.Response:
     def listing() -> dict:
         library = request.app[BACKGROUNDS]
-        current = _current(request)
         names, meta = snapshot = library.snapshot()
+        current = _current(request, snapshot)
         details = library.details(names, meta)
         return {
             **_folders(request, snapshot),

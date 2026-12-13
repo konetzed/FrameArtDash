@@ -301,7 +301,10 @@ def _check_new_values(changes: dict[str, str | None]) -> None:
             try:
                 ImageColor.getrgb(color.strip())
             except ValueError:
-                raise ConfigError(f"BG_GRADIENT: {color.strip()!r} is not a color") from None
+                raise ConfigError(
+                    f"BG_GRADIENT: {color.strip()!r} is not a color. Use hex or color names, "
+                    "such as #20242e,navy"
+                ) from None
 
 
 def parse_active_hours(value: str) -> tuple[time, time] | None:
@@ -428,7 +431,9 @@ class Settings:
     def backgrounds_dir(self) -> Path:
         return self.data_dir / "backgrounds"
 
-    def current_bg_image(self, now: datetime | None = None) -> str:
+    def current_bg_image(
+        self, now: datetime | None = None, snapshot: tuple[list[str], dict] | None = None
+    ) -> str:
         """The background image for this render: the selected one, or the painting whose
         turn it is when BG_ROTATE is on."""
         if self.style != "image":
@@ -436,7 +441,8 @@ class Settings:
         period = rotation_period(self.bg_rotate, self.interval_min)
         if period is None:
             return self.bg_image
-        name = Backgrounds(self.backgrounds_dir).pick(period, now or datetime.now().astimezone())
+        now = now or datetime.now().astimezone()
+        name = Backgrounds(self.backgrounds_dir).pick(period, now, *(snapshot or ()))
         return str(self.backgrounds_dir / name) if name else self.bg_image
 
     def screen_bg_image(self, now: datetime | None = None) -> str:
@@ -662,6 +668,12 @@ class SettingsStore:
         _check_new_values(changes)
         _check_secret_destinations(before, self.merged(stored), changes)
         settings = Settings.from_env(self.merged(stored))
+        if "VIEWPORT" in changes or "DEVICE_SCALE" in changes:
+            width, height = (round(side * settings.device_scale) for side in settings.viewport)
+            if width * height > MAX_PIXELS:
+                raise ConfigError(
+                    f"VIEWPORT times DEVICE_SCALE is {width}x{height}: at most 8K can be captured"
+                )
         self.data_dir.mkdir(parents=True, exist_ok=True)
         atomic_write(self.path, json.dumps(stored, indent=2, sort_keys=True), mode=0o600)
         return settings
