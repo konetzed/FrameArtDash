@@ -126,7 +126,7 @@ If `ADMIN_PASSWORD` is not set, a random password is generated on first start an
 | Entity list | Several values in rows |
 | Bar, Gauge | A value between a minimum and a maximum |
 | Graph | History of one or more sensors |
-| Weather | Current conditions plus a daily forecast |
+| Weather | Current conditions plus a daily forecast, with rain or snow chance where the weather entity reports it |
 | Energy flow | Solar, grid, battery (with level) and home, with flow direction |
 | Calendar | Upcoming events of one or more calendars |
 | To-do list | Open items of a to-do list |

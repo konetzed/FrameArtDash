@@ -286,3 +286,38 @@ def test_weather_card_overrides_are_independent():
     html = _weather_html({"temp_entity": "sensor.station_temp"}, _sensor("sensor.station_temp", "20", "°C"))
     assert "20.0" in html and "°C" in html
     assert "73 %" in html and "10 mph" in html  # humidity and wind untouched
+
+
+def _forecast_html(chances, **options):
+    from datetime import timedelta
+
+    from frameartdash.cards.data import CardData
+    from frameartdash.cards.html import card_weather
+
+    state = {"entity_id": "weather.home", "state": "cloudy", "attributes": {"temperature": 1}}
+    forecast = [
+        {"datetime": (NOW + timedelta(days=i)).isoformat(), "temperature": 2, "precipitation_probability": c}
+        for i, c in enumerate(chances)
+    ]
+    data = CardData(
+        now=NOW, locale=Locale("en"), states={"weather.home": state}, forecasts={"weather.home": forecast}
+    )
+    return card_weather({}, {"entity": "weather.home", "forecast_days": 7, **options}, data)
+
+
+def test_weather_card_shows_rain_chance_from_20_percent():
+    html = _forecast_html([70, 8, 20, None])
+    assert ">70%<" in html and ">20%<" in html and "8%" not in html
+    assert html.count('class="pp"') == 4  # quiet days keep their place in the row
+    assert 'class="pp"' not in _forecast_html([70], show_precip=False)
+    assert 'class="pp"' not in _forecast_html([19, None, 0])  # nothing to say, no empty row
+
+
+def test_weather_card_air_quality_is_its_own_line():
+    states = _sensor("sensor.air", "30", None)
+    html = _weather_html({"aqi_entity": "sensor.air"}, states)
+    assert "AQI 30" in html and "73 %" in html
+    hidden = _weather_html({"aqi_entity": "sensor.air", "show_details": False}, states)
+    assert "AQI 30" in hidden and "73 %" not in hidden
+    assert "AQI" not in _weather_html({})
+    assert "AQI –" in _weather_html({"aqi_entity": "sensor.gone"})

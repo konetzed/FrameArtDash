@@ -211,6 +211,13 @@ CARD_TYPES: tuple[CardType, ...] = (
             Opt("forecast_days", "Forecast days", "number", 5),
             Opt("show_details", "Humidity and wind", "bool", True),
             Opt(
+                "show_precip",
+                "Rain and snow chance",
+                "bool",
+                True,
+                help="Under forecast days at 20% or more, if the weather entity reports it.",
+            ),
+            Opt(
                 "temp_entity",
                 "Temperature sensor",
                 "entity",
@@ -230,6 +237,13 @@ CARD_TYPES: tuple[CardType, ...] = (
                 "entity",
                 domains=("sensor",),
                 help="Optional. Replaces the wind speed of the weather entity.",
+            ),
+            Opt(
+                "aqi_entity",
+                "Air quality sensor",
+                "entity",
+                domains=("sensor",),
+                help="Optional. Adds an AQI line with this sensor's number.",
             ),
         ),
         "Current weather and daily forecast; live values can come from your own sensors",
