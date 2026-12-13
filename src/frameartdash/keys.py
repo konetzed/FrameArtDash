@@ -6,10 +6,11 @@ import hashlib
 import hmac
 import json
 import logging
-import os
 import secrets
 from datetime import datetime
 from pathlib import Path
+
+from frameartdash.files import atomic_write
 
 log = logging.getLogger(__name__)
 
@@ -46,10 +47,7 @@ class KeyStore:
 
     def _save(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps({"keys": self._keys}, indent=2))
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, self.path)
+        atomic_write(self.path, json.dumps({"keys": self._keys}, indent=2), mode=0o600)
 
     @staticmethod
     def _public(entry: dict) -> dict:

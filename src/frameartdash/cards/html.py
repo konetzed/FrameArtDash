@@ -11,7 +11,7 @@ from functools import cache
 from html import escape
 from importlib import resources
 
-from frameartdash.cards.data import CardData, person_ids, visible
+from frameartdash.cards.data import CardData, history_hours, person_ids, visible
 from frameartdash.cards.i18n import BINARY, WEATHER_ICONS
 
 CANVAS = (1920, 1080)
@@ -372,7 +372,7 @@ def card_text(card, o, data: CardData) -> str:
 
 
 def _sparkline(eid: str, o, data: CardData) -> str:
-    hours = float(o.get("hours") or 24)
+    hours = history_hours(o)
     end = data.now
     start = end - timedelta(hours=hours)
     current = to_float((data.state(eid) or {}).get("state"))
@@ -487,7 +487,7 @@ def card_gauge(card, o, data: CardData) -> str:
 
 
 def card_graph(card, o, data: CardData) -> str:
-    hours = float(o.get("hours") or 24)
+    hours = history_hours(o)
     end = data.now
     start = end - timedelta(hours=hours)
     series, legend = [], []
@@ -510,6 +510,9 @@ def card_graph(card, o, data: CardData) -> str:
     times = "".join(f"<span>{loc.time(start + (end - start) * f)}</span>" for f in (0, 0.5, 1))
     legend_html = f'<div class="legend">{"".join(legend)}</div>' if o.get("show_legend", True) else ""
     return f'{title}<div class="chart">{scale}{svg}</div><div class="times">{times}</div>{legend_html}'
+
+
+PRECIP_MIN = 20  # percent; a smaller chance of rain or snow is left out
 
 
 def card_weather(card, o, data: CardData) -> str:
@@ -536,9 +539,8 @@ def card_weather(card, o, data: CardData) -> str:
         temp = to_float(a.get("temperature"))
         temp_text = loc.number(temp, 1) if temp is not None else "–"
         unit = a.get("temperature_unit", "°")
-    details = ""
+    bits = []
     if o.get("show_details", True):
-        bits = []
         humidity = sensor("humidity_entity", 0)
         if humidity is not None:
             bits.append(f"{icon('water-percent')}{escape(humidity[0])} {escape(humidity[1] or '%')}")
@@ -551,14 +553,17 @@ def card_weather(card, o, data: CardData) -> str:
             bits.append(
                 f"{icon('weather-windy')}{loc.number(float(a['wind_speed']), 0)} {escape(a.get('wind_speed_unit', ''))}"
             )
-        details = f'<div class="details">{"".join(f"<span>{b}</span>" for b in bits)}</div>'
+    air = sensor("aqi_entity", 0)
+    if air is not None:  # its own field, so it shows even with humidity and wind switched off
+        bits.append(f"{icon('leaf')}AQI {escape(air[0])}")
+    details = f'<div class="details">{"".join(f"<span>{b}</span>" for b in bits)}</div>' if bits else ""
     name = o.get("name") or ""
     current = (
         f'<div class="w-now">{icon(WEATHER_ICONS.get(st["state"], "weather-partly-cloudy"), "w-icon")}'
         f'<div><div class="hero">{escape(temp_text)}<span class="unit">{escape(unit)}</span></div>'
         f'<div class="sub">{escape(loc.weather(st["state"]))}{" · " + escape(name) if name else ""}</div></div>{details}</div>'
     )
-    days = []
+    days, chances = [], []
     for f in (data.forecasts.get(st["entity_id"]) or [])[: int(o.get("forecast_days") or 0)]:
         try:
             day = datetime.fromisoformat(f["datetime"]).astimezone(data.now.tzinfo).date()
@@ -566,12 +571,19 @@ def card_weather(card, o, data: CardData) -> str:
             continue
         hi_t, lo_t = to_float(f.get("temperature")), to_float(f.get("templow"))
         days.append(
-            f'<div class="day"><span class="wd">{escape(loc.t["weekdays_short"][day.weekday()])}</span>'
+            f'<span class="wd">{escape(loc.t["weekdays_short"][day.weekday()])}</span>'
             f"{icon(WEATHER_ICONS.get(f.get('condition', ''), 'weather-partly-cloudy'))}"
             f'<span class="hi">{loc.number(hi_t, 0) if hi_t is not None else "–"}°</span>'
-            f'<span class="lo">{loc.number(lo_t, 0) if lo_t is not None else ""}{"°" if lo_t is not None else ""}</span></div>'
+            f'<span class="lo">{loc.number(lo_t, 0) if lo_t is not None else ""}{"°" if lo_t is not None else ""}</span>'
         )
-    forecast = f'<div class="forecast">{"".join(days)}</div>' if days else ""
+        chance = to_float(f.get("precipitation_probability"))
+        chances.append(chance if chance is not None and chance >= PRECIP_MIN else None)
+    # A row only when some day is worth mentioning; then every day keeps its place in it.
+    if o.get("show_precip", True) and any(c is not None for c in chances):
+        for i, chance in enumerate(chances):
+            days[i] += f'<span class="pp">{f"{loc.number(chance, 0)}%" if chance is not None else ""}</span>'
+    columns = "".join(f'<div class="day">{d}</div>' for d in days)
+    forecast = f'<div class="forecast">{columns}</div>' if days else ""
     return current + forecast
 
 
@@ -915,6 +927,7 @@ body{position:relative;background-size:cover!important;background-position:cente
 .forecast{display:flex;justify-content:space-between;gap:.4em;margin-top:.4em;padding-top:.7em;border-top:1px solid rgba(var(--text-rgb),.14)}
 .day{display:flex;flex-direction:column;align-items:center;gap:.25em;flex:1}.day .mdi{font-size:1.7em}
 .day .wd{color:rgba(var(--text-rgb),.7);font-size:.9em}.day .hi{font-weight:600}.day .lo{color:rgba(var(--text-rgb),.6);font-size:.9em}
+.day .pp{font-size:.8em;min-height:1.25em;color:color-mix(in srgb,#3b93ff 55%,rgb(var(--text-rgb)))}
 .energy{position:relative;flex:1;min-height:0}
 .node{position:absolute;display:flex;flex-direction:column;align-items:center;gap:.3em;transform:translate(-50%,-50%);font-size:.85em;color:rgba(var(--text-rgb),.75)}
 .circle{width:min(30cqh,24cqw);aspect-ratio:1;border-radius:50%;border:2px solid rgba(var(--text-rgb),.35);display:flex;flex-direction:column;

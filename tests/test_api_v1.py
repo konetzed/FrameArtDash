@@ -261,8 +261,18 @@ def test_a_reused_filename_starts_clean(tmp_path):
     name = library.add("a.jpg", _picture(size=(16, 9)), title="Old")
     library.update(name, in_rotation=False)
     library.delete(name)
+    library.purge(name)
     again = library.add("a.jpg", _picture(size=(16, 9)))
-    assert again == name and library.info(again) == {"title": "a", "artist": "", "in_rotation": True}
+    assert again == name
+    assert library.info(again) == {
+        "title": "a",
+        "artist": "",
+        "in_rotation": True,
+        "folder": "",
+        "fit": "fill",
+        "zoom": 1.0,
+        "crop": 0.5,
+    }
 
 
 # -- draft preview ------------------------------------------------------------------

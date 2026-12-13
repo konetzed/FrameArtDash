@@ -24,6 +24,10 @@ LOOP = web.AppKey("loop", asyncio.Task)
 _background: set[asyncio.Task] = set()
 
 
+# RequestKey is newer than the oldest aiohttp this runs on.
+API_KEY = getattr(web, "RequestKey", web.AppKey)("api_key", dict)
+
+
 def spawn(coro) -> asyncio.Task:
     task = asyncio.create_task(coro)
     _background.add(task)

@@ -27,6 +27,7 @@ from frameartdash.ha import HAClient, HAError
 from frameartdash.keys import KeyRejected, KeyStore
 from frameartdash.service import Service
 from frameartdash.webcommon import (
+    API_KEY,
     AUTH,
     BACKGROUNDS,
     KEYS,
@@ -122,7 +123,7 @@ async def auth_middleware(request: web.Request, handler):
         if key := request.app[KEYS].check(token):
             if key["scope"] not in scopes:
                 return _json_error(f"a key with scope '{key['scope']}' may not do this", 403)
-            request["key"] = key
+            request[API_KEY] = key
             return await handler(request)
         if token:
             await asyncio.sleep(1)  # slow down guessing
@@ -412,16 +413,20 @@ async def put_settings(request: web.Request) -> web.Response:
         body = await request.json()
     except ValueError:
         return _json_error("invalid JSON")
-    values = body.get("values", {})
+    if not isinstance(body, dict):
+        return _json_error("expected a JSON object")
+    values, clear = body.get("values", {}), body.get("clear", [])
     if not isinstance(values, dict):
         return _json_error("values must be an object")
+    if not isinstance(clear, list):
+        return _json_error("clear must be a list")
     changes: dict[str, str | None] = {}
     for key, value in values.items():
         if key in SECRET_KEYS and value in ("", None):
             continue  # empty secret field: keep the stored value
         changes[key] = None if value is None else str(value)
-    for key in body.get("clear", []):
-        changes[key] = ""
+    for key in clear:
+        changes[str(key)] = ""
     try:
         settings = request.app[STORE].update(changes)
     except ConfigError as e:
@@ -445,15 +450,22 @@ async def upload_background(request: web.Request) -> web.Response:
         return _json_error("expected a 'file' field")
     data = await part.read(decode=False)
     try:
-        name = await asyncio.to_thread(request.app[BACKGROUNDS].add, part.filename or "background", data)
+        fit = request.app[SERVICE].settings.bg_fit
+        add = request.app[BACKGROUNDS].add
+        name = await asyncio.to_thread(add, part.filename or "background", data, fit=fit)
     except BackgroundError as e:
         return _json_error(str(e))
     return web.json_response({"name": name}, status=201)
 
 
 async def background_image(request: web.Request) -> web.FileResponse:
+    library = request.app[BACKGROUNDS]
     thumb = request.query.get("thumb") == "1"
-    return _file(request.app[BACKGROUNDS].path(request.match_info["name"], thumb=thumb))
+    path = library.path(request.match_info["name"], thumb=thumb)
+    if path and not thumb:  # the editor canvas shows the painting as it will be framed
+        size = request.app[SERVICE].settings.output_size
+        path = await asyncio.to_thread(library.screen_file, path, size)
+    return _file(path)
 
 
 # -- card layout ----------------------------------------------------------------
@@ -521,7 +533,7 @@ async def ha_entities(request: web.Request) -> web.Response:
             async with HAClient(settings.ha_url, settings.ha_token) as ha:
                 states = await ha.states()
         except HAError as e:
-            return _json_error(_for_key(str(e), settings) if request.get("key") else str(e), 502)
+            return _json_error(_for_key(str(e), settings) if request.get(API_KEY) else str(e), 502)
         cache["data"] = sorted(
             (
                 {

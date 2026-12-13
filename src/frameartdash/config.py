@@ -17,7 +17,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from frameartdash.backgrounds import BackgroundError, Backgrounds, rotation_period
+from PIL import ImageColor
+
+from frameartdash.backgrounds import FITS, MAX_PIXELS, BackgroundError, Backgrounds, rotation_period
+from frameartdash.files import atomic_write
 
 log = logging.getLogger(__name__)
 
@@ -187,6 +190,7 @@ FIELDS: tuple[Field, ...] = (
     # Custom intervals live in their own key: 0.5.0 refuses to start on an unknown BG_ROTATE value,
     # but ignores unknown keys, so going back to it stays possible.
     Field("BG_ROTATE_EVERY", "Rotation interval", "Look", kind="rotation", help="Such as 30m, 4h or 2d."),
+    Field("BG_FIT", "Fit for new paintings", "Look", "fill", kind="panel", help="fill or whole"),
     Field("BG_GRADIENT", "Gradient colors", "Look", "#20242e,#0b0d12", help="Top,bottom"),
     Field("BLUR_RADIUS", "Blur radius", "Look", "60", kind="number", only="dashboard"),
     Field(
@@ -254,7 +258,7 @@ def _int(env: dict[str, str], name: str, minimum: int | None = None, default: in
         return default
     try:
         value = int(float(raw))
-    except ValueError:
+    except (ValueError, OverflowError):
         raise ConfigError(f"{name}: expected an integer, got {raw!r}") from None
     if minimum is not None and value < minimum:
         raise ConfigError(f"{name}: must be >= {minimum}, got {value}")
@@ -278,6 +282,29 @@ def parse_size(value: str, name: str) -> tuple[int, int]:
     if size[0] <= 0 or size[1] <= 0:
         raise ConfigError(f"{name}: dimensions must be positive, got {value!r}")
     return size
+
+
+def _check_new_values(changes: dict[str, str | None]) -> None:
+    """Refuse on saving what would only fail later. Loading stays as lenient as it was."""
+    for name in ("OUTPUT_SIZE", "VIEWPORT"):
+        if value := (changes.get(name) or "").strip():
+            width, height = parse_size(value, name)
+            if max(width, height) > 7680 or width * height > MAX_PIXELS:
+                raise ConfigError(f"{name}: at most 8K, got {value!r}")
+    for name, lowest, highest in (("DEVICE_SCALE", 0.1, 8), ("BLUR_BRIGHTNESS", 0, 10)):
+        if value := (changes.get(name) or "").strip():
+            number = _float({name: value}, name)
+            if not lowest <= number <= highest:
+                raise ConfigError(f"{name}: must be between {lowest} and {highest}, got {value!r}")
+    for color in (changes.get("BG_GRADIENT") or "").split(","):
+        if color.strip():
+            try:
+                ImageColor.getrgb(color.strip())
+            except ValueError:
+                raise ConfigError(
+                    f"BG_GRADIENT: {color.strip()!r} is not a color. Use hex or color names, "
+                    "such as #20242e,navy"
+                ) from None
 
 
 def parse_active_hours(value: str) -> tuple[time, time] | None:
@@ -338,6 +365,7 @@ class Settings:
     style: str = "blur"
     bg_image: str = ""
     bg_rotate: str = "off"
+    bg_fit: str = "fill"
     bg_gradient: tuple[str, str] = ("#20242e", "#0b0d12")
     blur_radius: int = 60
     blur_brightness: float = 0.45
@@ -403,7 +431,9 @@ class Settings:
     def backgrounds_dir(self) -> Path:
         return self.data_dir / "backgrounds"
 
-    def current_bg_image(self, now: datetime | None = None) -> str:
+    def current_bg_image(
+        self, now: datetime | None = None, snapshot: tuple[list[str], dict] | None = None
+    ) -> str:
         """The background image for this render: the selected one, or the painting whose
         turn it is when BG_ROTATE is on."""
         if self.style != "image":
@@ -411,8 +441,16 @@ class Settings:
         period = rotation_period(self.bg_rotate, self.interval_min)
         if period is None:
             return self.bg_image
-        name = Backgrounds(self.backgrounds_dir).pick(period, now or datetime.now().astimezone())
+        now = now or datetime.now().astimezone()
+        name = Backgrounds(self.backgrounds_dir).pick(period, now, *(snapshot or ()))
         return str(self.backgrounds_dir / name) if name else self.bg_image
+
+    def screen_bg_image(self, now: datetime | None = None) -> str:
+        """The file to draw for the current painting, framed as chosen for it."""
+        image = self.current_bg_image(now)
+        if not image:
+            return ""
+        return str(Backgrounds(self.backgrounds_dir).screen_file(image, self.output_size))
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> Settings:
@@ -449,6 +487,9 @@ class Settings:
             rotation_period(rotate, 1)
         except BackgroundError as e:
             raise ConfigError(f"BG_ROTATE: {e}") from None
+        bg_fit = _str(env, "BG_FIT").lower() or "fill"
+        if bg_fit not in FITS:
+            raise ConfigError(f"BG_FIT must be one of {', '.join(FITS)}, got {bg_fit!r}")
         bg_image = _str(env, "BG_IMAGE")
         if bg_image and not os.path.isabs(bg_image):
             bg_image = str(data_dir / "backgrounds" / bg_image)
@@ -517,6 +558,7 @@ class Settings:
             style=style,
             bg_image=bg_image,
             bg_rotate=rotate,
+            bg_fit=bg_fit,
             bg_gradient=(gradient[0], gradient[1]),
             blur_radius=_int(env, "BLUR_RADIUS", minimum=0),
             blur_brightness=_float(env, "BLUR_BRIGHTNESS"),
@@ -623,11 +665,15 @@ class SettingsStore:
             library = Backgrounds(self.data_dir / "backgrounds")
             if not (self._own_painting(image) and Path(image).name in library.list()):
                 raise ConfigError("BG_IMAGE: choose one of the uploaded paintings")
+        _check_new_values(changes)
         _check_secret_destinations(before, self.merged(stored), changes)
         settings = Settings.from_env(self.merged(stored))
+        if "VIEWPORT" in changes or "DEVICE_SCALE" in changes:
+            width, height = (round(side * settings.device_scale) for side in settings.viewport)
+            if width * height > MAX_PIXELS:
+                raise ConfigError(
+                    f"VIEWPORT times DEVICE_SCALE is {width}x{height}: at most 8K can be captured"
+                )
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(stored, indent=2, sort_keys=True))
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, self.path)
+        atomic_write(self.path, json.dumps(stored, indent=2, sort_keys=True), mode=0o600)
         return settings

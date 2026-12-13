@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import json
+import logging
 import math
-import os
 import re
 import secrets
 from pathlib import Path
 
 from frameartdash.cards.schema import COMMON, STYLE, TYPES, defaults, style_defaults
+from frameartdash.files import atomic_write
+
+log = logging.getLogger(__name__)
 
 
 class LayoutError(ValueError):
@@ -29,7 +32,7 @@ MAX_NUMBER = 1e12
 # Numbers that decide how much work a card is.
 NUMBER_LIMITS = {
     "decimals": (0, 6),
-    "hours": (0, 24 * 366),
+    "hours": (0, 24 * 7),
     "days": (0, 366),
     "forecast_days": (0, 31),
     "max_events": (0, 200),
@@ -138,16 +141,18 @@ class LayoutStore:
 
     def load(self) -> dict:
         try:
-            return normalize(json.loads(self.path.read_text()), strict=False)
+            raw = json.loads(self.path.read_text())
+            if not isinstance(raw, dict):
+                raise LayoutError("expected a JSON object")
+            return normalize(raw, strict=False)
         except FileNotFoundError:
             return normalize({})
-        except (json.JSONDecodeError, LayoutError):
+        except (ValueError, TypeError, AttributeError, KeyError) as e:  # LayoutError is a ValueError
+            log.warning("Ignoring unreadable %s, the layout is empty: %s", self.path, e)
             return normalize({})
 
     def save(self, raw: dict) -> dict:
         layout = normalize(raw)
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(layout, indent=2, ensure_ascii=False))
-        os.replace(tmp, self.path)
+        atomic_write(self.path, json.dumps(layout, indent=2, ensure_ascii=False))
         return layout

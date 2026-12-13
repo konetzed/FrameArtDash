@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import mimetypes
 from pathlib import Path
 
+from frameartdash.backgrounds import Backgrounds
 from frameartdash.cards.data import collect
 from frameartdash.cards.html import build_page
 from frameartdash.config import Settings
@@ -16,9 +18,13 @@ def background_css(settings: Settings, inline: bool) -> str:
     image = settings.current_bg_image()
     if settings.style == "image" and image:
         path = Path(image)
+        library = Backgrounds(settings.backgrounds_dir)
         if not inline and path.parent == settings.backgrounds_dir:
-            return f"url('/api/backgrounds/{path.name}')"
+            # The framing is in the address so the editor loads the new picture when it changes.
+            info = library.info(path.name)
+            return f"url('/api/backgrounds/{path.name}?zoom={info['zoom']}&crop={info['crop']}')"
         try:
+            path = library.screen_file(path, settings.output_size)
             data = path.read_bytes()
         except OSError:
             pass
@@ -36,4 +42,5 @@ async def build(
     tz, lang = await resolve(settings)
     async with client(settings.ha_url, settings.ha_token) as ha:
         data = await collect(ha, layout, tz, lang)
-    return build_page(layout, data, background_css(settings, inline), inline, edit), tz
+    background = await asyncio.to_thread(background_css, settings, inline)  # may frame a painting
+    return build_page(layout, data, background, inline, edit), tz

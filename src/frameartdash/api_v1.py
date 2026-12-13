@@ -16,10 +16,19 @@ from aiohttp import web
 from PIL import Image
 
 from frameartdash import __version__, compose
-from frameartdash.backgrounds import ROTATION_UNITS, BackgroundError, next_change, rotation_period
+from frameartdash.backgrounds import (
+    CENTER,
+    FITS,
+    ROTATION_UNITS,
+    TRASH_DAYS,
+    BackgroundError,
+    next_change,
+    open_picture,
+    rotation_period,
+)
 from frameartdash.cards.store import LayoutError, normalize
 from frameartdash.config import ConfigError
-from frameartdash.webcommon import BACKGROUNDS, SERVICE, STORE, json_error, no_store, spawn
+from frameartdash.webcommon import API_KEY, BACKGROUNDS, SERVICE, STORE, json_error, no_store, spawn
 
 log = logging.getLogger(__name__)
 
@@ -63,7 +72,7 @@ async def _body(request: web.Request) -> dict:
 
 
 async def info(request: web.Request) -> web.Response:
-    key = request.get("key")
+    key = request.get(API_KEY)
     return web.json_response(
         {"version": __version__, "key": key and {"name": key["name"], "scope": key["scope"]}}
     )
@@ -72,11 +81,11 @@ async def info(request: web.Request) -> web.Response:
 # -- paintings ---------------------------------------------------------------------------
 
 
-def _current(request: web.Request) -> str | None:
+def _current(request: web.Request, snapshot: tuple[list[str], dict] | None = None) -> str | None:
     settings = request.app[SERVICE].settings
-    if settings.style != "image" or not settings.current_bg_image():
+    if settings.style != "image" or not (image := settings.current_bg_image(snapshot=snapshot)):
         return None
-    return Path(settings.current_bg_image()).name
+    return Path(image).name
 
 
 def _keep_current(request: web.Request, shown: str | None) -> None:
@@ -87,28 +96,29 @@ def _keep_current(request: web.Request, shown: str | None) -> None:
         request.app[BACKGROUNDS].set_anchor(shown, period, datetime.now().astimezone())
 
 
-def _painting(request: web.Request, name: str, current: str | None) -> dict:
-    library = request.app[BACKGROUNDS]
-    path = library.path(name)
-    try:
-        with Image.open(path) as img:
-            width, height = img.size
-    except OSError:
-        width = height = 0
+def _painting(name: str, current: str | None, library, meta: dict, details: dict) -> dict:
     base = f"/api/v1/art/{name}"
+    facts = details[name]
     return {
         "id": name,
-        **library.info(name),
+        **library.info(name, meta),
         "current": name == current,
-        "width": width,
-        "height": height,
-        "bytes": path.stat().st_size,
+        "width": facts["width"],
+        "height": facts["height"],
+        "bytes": facts["bytes"],
+        "added": facts["added"],
         "image": f"{base}/image",
-        "thumb": f"{base}/thumb",
+        "thumb": f"{base}/thumb?v={facts['version']}",
     }
 
 
-def _rotation(request: web.Request) -> dict:
+def _one(request: web.Request, name: str) -> dict:
+    library = request.app[BACKGROUNDS]
+    names, meta = snapshot = library.snapshot()
+    return _painting(name, _current(request, snapshot), library, meta, library.details([name], meta))
+
+
+def _rotation(request: web.Request, snapshot: tuple[list[str], dict] | None = None) -> dict:
     settings = request.app[SERVICE].settings
     value = settings.bg_rotate
     period = rotation_period(value, settings.interval_min)
@@ -121,19 +131,37 @@ def _rotation(request: web.Request) -> dict:
         "every": period // ROTATION_UNITS[unit],
         "unit": unit,
         "next_change": change.isoformat(timespec="seconds"),
-        "next": request.app[BACKGROUNDS].pick(period, change),
+        "next": request.app[BACKGROUNDS].pick(period, change, *(snapshot or ())),
+    }
+
+
+def _folders(request: web.Request, snapshot: tuple[list[str], dict] | None = None) -> dict:
+    library = request.app[BACKGROUNDS]
+    names, meta = snapshot or library.snapshot()
+    return {
+        "folders": [{"name": f, "count": len(library.in_folder(f, names, meta))} for f in meta["folders"]],
+        "folder": meta["shown"],
     }
 
 
 async def list_art(request: web.Request) -> web.Response:
-    current = _current(request)
-    return web.json_response(
-        {
-            "paintings": [_painting(request, n, current) for n in request.app[BACKGROUNDS].list()],
+    def listing() -> dict:
+        library = request.app[BACKGROUNDS]
+        names, meta = snapshot = library.snapshot()
+        current = _current(request, snapshot)
+        details = library.details(names, meta)
+        return {
+            **_folders(request, snapshot),
+            "paintings": [_painting(n, current, library, meta, details) for n in names],
             "current": current,
-            "rotation": _rotation(request),
+            "rotation": _rotation(request, snapshot),
+            "default_fit": request.app[SERVICE].settings.bg_fit,
+            "screen": list(request.app[SERVICE].settings.output_size),
+            "trash": library.trash(meta=meta),
+            "trash_days": TRASH_DAYS,
         }
-    )
+
+    return web.json_response(await asyncio.to_thread(listing))
 
 
 def _known(request: web.Request) -> str:
@@ -144,14 +172,20 @@ def _known(request: web.Request) -> str:
 
 
 async def get_art(request: web.Request) -> web.Response:
-    return web.json_response(_painting(request, _known(request), _current(request)))
+    return web.json_response(_one(request, _known(request)))
 
 
-async def art_file(request: web.Request) -> web.FileResponse:
-    name = _known(request)
+async def art_file(request: web.Request) -> web.StreamResponse:
+    library = request.app[BACKGROUNDS]
+    name = request.match_info["id"]
     thumb = request.match_info["kind"] == "thumb"
-    path = request.app[BACKGROUNDS].path(name, thumb=thumb)
-    return web.FileResponse(path, headers={"Cache-Control": "no-cache"})
+    path = library.path(name, thumb=thumb)
+    if path is None:
+        return json_error("no such painting", 404)
+    cache = "no-cache"
+    if thumb and request.query.get("v") == str(library.thumb_version(name)):
+        cache = "private, max-age=31536000, immutable"  # this address is only ever this picture
+    return web.FileResponse(path, headers={"Cache-Control": cache})
 
 
 async def _read_part(part, limit: int) -> bytes:
@@ -163,42 +197,155 @@ async def _read_part(part, limit: int) -> bytes:
     return bytes(data)
 
 
-async def upload_art(request: web.Request) -> web.Response:
-    """Multipart form: ``file`` (the picture) and optionally ``title`` and ``artist``."""
-    if not request.content_type.startswith("multipart/"):
-        return json_error("send multipart/form-data with a 'file' field")
+async def _read_form(request: web.Request, text: dict[str, str]) -> tuple[str, bytes | None]:
+    """The ``file`` part of a multipart request; other named parts fill ``text``."""
     reader = await request.multipart()
-    filename, data, text = "", None, {"title": "", "artist": ""}
+    filename, data = "", None
     while part := await reader.next():
         if part.name == "file":
             filename, data = part.filename or "painting", await _read_part(part, MAX_UPLOAD)
         elif part.name in text:
             text[part.name] = (await _read_part(part, 1000)).decode("utf-8", "replace")
+    return filename, data
+
+
+async def check_art(request: web.Request) -> web.Response:
+    """Would this file be accepted, and is it here already? Saves nothing."""
+    if not request.content_type.startswith("multipart/"):
+        return json_error("send multipart/form-data with a 'file' field")
+    _, data = await _read_form(request, {})
+    if data is None:
+        return json_error("expected a 'file' field")
+
+    def check() -> list[dict]:
+        return request.app[BACKGROUNDS].look_alikes(open_picture(data))
+
+    try:
+        duplicates = await asyncio.to_thread(check)
+    except BackgroundError as e:
+        return json_error(str(e))
+    return web.json_response({"duplicates": duplicates})
+
+
+async def upload_art(request: web.Request) -> web.Response:
+    """Multipart form: ``file`` and optionally ``title``, ``artist``, ``folder``, ``fit``, ``crop``
+    and ``zoom``."""
+    if not request.content_type.startswith("multipart/"):
+        return json_error("send multipart/form-data with a 'file' field")
+    text = {"title": "", "artist": "", "folder": "", "fit": "", "crop": "", "zoom": ""}
+    filename, data = await _read_form(request, text)
     if data is None:
         return json_error("expected a 'file' field")
     shown = _current(request)
     try:
-        name = await asyncio.to_thread(request.app[BACKGROUNDS].add, filename, data, **text)
+        library = request.app[BACKGROUNDS]
+        text["fit"] = text["fit"] or request.app[SERVICE].settings.bg_fit
+        text["crop"] = text["crop"] or CENTER
+        text["zoom"] = text["zoom"] or None  # not given: "fit" decides
+        name = await asyncio.to_thread(library.add, filename, data, **text)
     except BackgroundError as e:
         return json_error(str(e))
     _keep_current(request, shown)
     log.info("Painting added: %s", name)
-    return web.json_response(_painting(request, name, _current(request)), status=201)
+    return web.json_response(_one(request, name), status=201)
 
 
 async def update_art(request: web.Request) -> web.Response:
     name = _known(request)
     body = await _body(request)
-    unknown = set(body) - {"title", "artist", "in_rotation"}
+    unknown = set(body) - {"title", "artist", "in_rotation", "folder", "fit", "crop", "zoom"}
     if unknown:
         return json_error(f"unknown field {sorted(unknown)[0]!r}")
+    for field in ("crop", "zoom"):
+        if field in body and type(body[field]) not in (int, float):
+            return json_error(f"{field} must be a number from 0 to 1")
     if "in_rotation" in body and not isinstance(body["in_rotation"], bool):
         return json_error("in_rotation must be true or false")
+    for field in ("title", "artist", "folder", "fit"):
+        if field in body and not isinstance(body[field], str):
+            return json_error(f"{field} must be a string")
+    library = request.app[BACKGROUNDS]
+    service = request.app[SERVICE]
     shown = _current(request)
-    request.app[BACKGROUNDS].update(name, **body)
-    if "in_rotation" in body:
+    try:
+        changed = await asyncio.to_thread(library.update, name, **body)
+        if changed and name == shown:
+            # Other paintings are framed when their turn comes.
+            await asyncio.to_thread(library.screen_file, library.dir / name, service.settings.output_size)
+    except BackgroundError as e:
+        return json_error(str(e))
+    if "in_rotation" in body or "folder" in body:
         _keep_current(request, shown)
-    return web.json_response(_painting(request, name, _current(request)))
+    if changed and name == shown:
+        spawn(service.show_now(service.settings))
+    return web.json_response(_one(request, name))
+
+
+# -- folders -----------------------------------------------------------------------------
+
+
+async def add_folder(request: web.Request) -> web.Response:
+    body = await _body(request)
+    try:
+        request.app[BACKGROUNDS].add_folder(body.get("name"))
+    except BackgroundError as e:
+        return json_error(str(e))
+    return web.json_response(_folders(request), status=201)
+
+
+def _known_folder(request: web.Request) -> str:
+    name = request.match_info["name"]
+    if name not in request.app[BACKGROUNDS].folders():
+        raise web.HTTPNotFound(text='{"error": "no such folder"}', content_type="application/json")
+    return name
+
+
+async def rename_folder(request: web.Request) -> web.Response:
+    old = _known_folder(request)
+    body = await _body(request)
+    try:
+        request.app[BACKGROUNDS].rename_folder(old, body.get("name"))
+    except BackgroundError as e:
+        return json_error(str(e))
+    return web.json_response(_folders(request))
+
+
+async def delete_folder(request: web.Request) -> web.Response:
+    name = _known_folder(request)
+    shown = _current(request)
+    try:
+        request.app[BACKGROUNDS].delete_folder(name)
+    except BackgroundError as e:
+        return json_error(str(e))
+    _keep_current(request, shown)
+    return web.json_response(_folders(request))
+
+
+async def set_folder(request: web.Request) -> web.Response:
+    """``{"folder": "Family"}`` puts a folder on the Frame; ``""`` goes back to all paintings."""
+    body = await _body(request)
+    folder = body.get("folder")
+    library = request.app[BACKGROUNDS]
+    if not isinstance(folder, str):
+        return json_error("folder must be a folder name, or empty for all paintings")
+    if folder and folder not in library.folders():
+        return json_error("no such folder", 404)
+    members = library.in_folder(folder)
+    if folder and not members:
+        return json_error("that folder has no paintings yet", 409)
+    shown = _current(request)
+    try:
+        library.show_folder(folder)
+    except BackgroundError as e:
+        return json_error(str(e))
+    if shown in members:
+        _keep_current(request, shown)
+    elif members:
+        _, meta = library.snapshot()
+        ticked = [n for n in members if library.info(n, meta)["in_rotation"]]
+        if error := _put_on_screen(request, (ticked or members)[0]):
+            return error
+    return web.json_response(_folders(request))
 
 
 def _save(request: web.Request, changes: dict[str, str]):
@@ -212,7 +359,9 @@ async def delete_art(request: web.Request) -> web.Response:
     service = request.app[SERVICE]
     selected = request.app[STORE].effective().get("BG_IMAGE", "")
     if selected and Path(selected).name == name:
-        others = [n for n in library.list() if n != name]
+        # Stay in the folder on the Frame if it has another painting.
+        members = library.in_folder(library.shown_folder())
+        others = [n for n in members if n != name] + [n for n in library.list() if n != name]
         if not (others and rotation_period(service.settings.bg_rotate, service.settings.interval_min)):
             return json_error("This painting is in use. Show another one first.", 409)
         try:
@@ -222,13 +371,51 @@ async def delete_art(request: web.Request) -> web.Response:
     shown = _current(request)
     library.delete(name)
     _keep_current(request, shown)
-    log.info("Painting deleted: %s", name)
+    log.info("Painting moved to the trash: %s", name)
     return web.json_response({"status": "deleted"})
 
 
-async def show_art(request: web.Request) -> web.Response:
-    """Put a painting on the Frame now; rotation (if on) continues from it."""
-    name = _known(request)
+# -- trash -------------------------------------------------------------------------------
+
+
+def _trashed(request: web.Request) -> str:
+    name = request.match_info["id"]
+    if request.app[BACKGROUNDS].trash_path(name) is None:
+        raise web.HTTPNotFound(text='{"error": "not in the trash"}', content_type="application/json")
+    return name
+
+
+async def trash_thumb(request: web.Request) -> web.StreamResponse:
+    path = request.app[BACKGROUNDS].trash_path(_trashed(request), thumb=True)
+    if path is None:
+        return json_error("no picture", 404)
+    return web.FileResponse(path, headers={"Cache-Control": "no-cache"})
+
+
+async def restore_art(request: web.Request) -> web.Response:
+    name = _trashed(request)
+    shown = _current(request)
+    back = request.app[BACKGROUNDS].restore(name)
+    _keep_current(request, shown)
+    log.info("Painting restored: %s", back)
+    return web.json_response(_one(request, back))
+
+
+async def purge_art(request: web.Request) -> web.Response:
+    name = _trashed(request)
+    request.app[BACKGROUNDS].purge(name)
+    log.info("Painting deleted for good: %s", name)
+    return web.json_response({"status": "deleted"})
+
+
+async def empty_trash(request: web.Request) -> web.Response:
+    request.app[BACKGROUNDS].empty_trash()
+    log.info("Trash emptied")
+    return web.json_response({"status": "emptied"})
+
+
+def _put_on_screen(request: web.Request, name: str) -> web.Response | None:
+    """Select ``name`` and send it to the Frame. Returns an error response if it cannot be saved."""
     try:
         settings = _save(request, {"BG_IMAGE": name, "STYLE": "image"})
     except ConfigError as e:
@@ -237,7 +424,26 @@ async def show_art(request: web.Request) -> web.Response:
     if period:
         request.app[BACKGROUNDS].set_anchor(name, period, datetime.now().astimezone())
     spawn(request.app[SERVICE].show_now(settings))
+    return None
+
+
+async def show_art(request: web.Request) -> web.Response:
+    """Put a painting on the Frame now; rotation (if on) continues from it."""
+    if error := _put_on_screen(request, _known(request)):
+        return error
     return web.json_response({"status": "accepted"}, status=202)
+
+
+async def set_default_fit(request: web.Request) -> web.Response:
+    """``{"fit": "fill"}`` or ``{"fit": "whole"}``: how new uploads start. Paintings keep theirs."""
+    body = await _body(request)
+    if body.get("fit") not in FITS:
+        return json_error("fit must be fill or whole")
+    try:
+        request.app[SERVICE].settings = _save(request, {"BG_FIT": body["fit"]})
+    except ConfigError as e:
+        return json_error(str(e))
+    return web.json_response({"default_fit": body["fit"]})
 
 
 async def set_rotation(request: web.Request) -> web.Response:
@@ -253,7 +459,9 @@ async def set_rotation(request: web.Request) -> web.Response:
             return json_error("upload a painting first", 409)
         changes = {"BG_ROTATE": "cycle", "BG_ROTATE_EVERY": f"{every}{unit}"}
         if request.app[SERVICE].settings.style != "image":
-            changes |= {"STYLE": "image", "BG_IMAGE": request.app[BACKGROUNDS].list()[0]}
+            library = request.app[BACKGROUNDS]
+            first = (library.in_folder(library.shown_folder()) or library.list())[0]
+            changes |= {"STYLE": "image", "BG_IMAGE": first}
     try:
         settings = _save(request, changes)
     except ConfigError as e:
@@ -302,7 +510,8 @@ async def draft_preview(request: web.Request) -> web.Response:
         log.warning("Draft preview failed: %s", e)
         return json_error("Rendering failed. See the log for the reason.", 502)
     if image.width > width:
-        image = image.resize((width, round(image.height * width / image.width)), Image.Resampling.LANCZOS)
+        size = (width, round(image.height * width / image.width))
+        image = await asyncio.to_thread(image.resize, size, Image.Resampling.LANCZOS)
     jpeg = await asyncio.to_thread(compose.to_jpeg, image.convert("RGB"), 85)
     return no_store(web.Response(body=jpeg, content_type="image/jpeg"))
 
@@ -315,12 +524,20 @@ def add_routes(router: web.UrlDispatcher, shared: dict) -> None:
         ("GET", "/status", shared["status"], agent),
         ("GET", "/art", list_art, both),
         ("POST", "/art", upload_art, both),
+        ("POST", "/art/check", check_art, both),
+        ("GET", "/trash/{id}/thumb", trash_thumb, both),
+        ("POST", "/trash/{id}/restore", restore_art, both),
         ("GET", "/art/{id}", get_art, both),
         ("GET", "/art/{id}/{kind:image|thumb}", art_file, both),
         ("PATCH", "/art/{id}", update_art, both),
         ("DELETE", "/art/{id}", delete_art, both),
         ("POST", "/art/{id}/show", show_art, both),
         ("PUT", "/rotation", set_rotation, both),
+        ("POST", "/folders", add_folder, both),
+        ("PATCH", "/folders/{name}", rename_folder, both),
+        ("DELETE", "/folders/{name}", delete_folder, both),
+        ("PUT", "/folder", set_folder, both),
+        ("PUT", "/default-fit", set_default_fit, both),
         ("GET", "/cards", shared["get_cards"], agent),
         ("PUT", "/cards", shared["put_cards"], agent),
         ("GET", "/cards/schema", shared["cards_schema"], agent),
@@ -330,3 +547,6 @@ def add_routes(router: web.UrlDispatcher, shared: dict) -> None:
     ]
     for method, path, handler, scopes in routes:
         router.add_route(method, "/api/v1" + path, scoped(handler, *scopes))
+    # Not scoped, so no key reaches these: only someone signed in can delete a painting for good.
+    router.add_delete("/api/v1/trash/{id}", purge_art)
+    router.add_delete("/api/v1/trash", empty_trash)

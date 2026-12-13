@@ -5,11 +5,12 @@ from __future__ import annotations
 import hashlib
 import hmac
 import logging
-import os
 import secrets
 import time
 from collections import deque
 from pathlib import Path
+
+from frameartdash.files import atomic_write
 
 log = logging.getLogger(__name__)
 
@@ -57,8 +58,7 @@ def _read_or_create(path: Path, factory) -> str:
         pass
     value = factory()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(value + "\n")
-    os.chmod(path, 0o600)
+    atomic_write(path, value + "\n", mode=0o600)
     return value
 
 
@@ -93,7 +93,7 @@ class Auth:
 
     def rotate_api_key(self) -> str:
         self.api_key = secrets.token_urlsafe(24)
-        self._api_key_file.write_text(self.api_key + "\n")
+        atomic_write(self._api_key_file, self.api_key + "\n", mode=0o600)
         return self.api_key
 
     def _sign(self, payload: str) -> str:
