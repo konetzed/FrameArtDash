@@ -134,6 +134,14 @@
   .fits { display:flex; flex-wrap:wrap; gap:10px; margin:6px 0; }
   .fit-opt { display:flex; flex-direction:column; align-items:center; gap:4px; padding:6px; border-radius:9px; border:1px solid var(--line2); background:transparent; color:var(--text); cursor:pointer; font-size:13px; }
   .fit-opt.on { border-color:var(--gold); box-shadow:0 0 0 1px var(--gold); }
+  .fit-stats { flex:1; min-width:220px; border:1px solid var(--line2); border-radius:9px; padding:10px 14px; font-size:13px; }
+  .fit-stats b { display:block; font:500 22px var(--serif); }
+  .fit-stats span { display:block; color:var(--muted); margin-bottom:8px; }
+  .fit-stats dl { display:grid; grid-template-columns:auto minmax(0,1fr); gap:2px 14px; margin:0; }
+  .fit-stats dt { color:var(--muted); }
+  .fit-stats dd { margin:0; }
+  .art-row.editing { justify-content:flex-end; }
+  .art-row.editing .art-text { flex-basis:100%; }
   .fit-tv { position:relative; display:block; width:176px; aspect-ratio:16/9; overflow:hidden; border-radius:4px; background:#000; }
   .fit-tv img { position:absolute; inset:0; width:100%; height:100%; aspect-ratio:auto; object-fit:cover; border:0; border-radius:0; background:transparent; pointer-events:none; }
   .fit-tv.whole .front { object-fit:contain; }
@@ -617,7 +625,7 @@ function folderOptions(selected) {
 }
 
 // The two ways a painting can meet a 16:9 screen, each shown with the picture itself.
-function fitChoice(src, fit, crop) {
+function fitChoice(src, fit, crop, extra = "") {
   const tile = (value, label, picture, hint) => `
     <div class="fit-opt${fit === value ? " on" : ""}" data-fit="${value}">
       ${picture}
@@ -628,14 +636,43 @@ function fitChoice(src, fit, crop) {
       <div class="crop" data-crop="${crop}" tabindex="0" role="slider" aria-label="Part of the picture to keep" aria-valuemin="0" aria-valuemax="100">
         <img src="${esc(src)}" alt=""><span class="crop-win"></span>
       </div>`, `<span class="fit-hint">Drag to choose what stays</span>`)}
-    ${tile("whole", "Whole picture", `<span class="fit-tv whole"><img class="back" src="${esc(src)}" alt=""><img class="front" src="${esc(src)}" alt=""></span>`, "")}</div>`;
+    ${tile("whole", "Whole picture", `<span class="fit-tv whole"><img class="back" src="${esc(src)}" alt=""><img class="front" src="${esc(src)}" alt=""></span>`, "")}${extra}</div>`;
 }
 
 function pickFit(tile) {
-  for (const other of tile.parentElement.children) {
+  for (const other of tile.parentElement.querySelectorAll(".fit-opt")) {
     other.classList.toggle("on", other === tile);
     other.querySelector(".fit-label").setAttribute("aria-pressed", other === tile);
   }
+  const stats = tile.parentElement.querySelector(".fit-stats");
+  if (stats) stats.innerHTML = fitStats(art.paintings.find((p) => p.id === editing), tile.dataset.fit);
+}
+
+// What the chosen fit does with this painting on this screen, and what is stored.
+function fitStats(p, fit) {
+  if (!p) return "";
+  const [sw, sh] = art.screen, known = p.width && p.height;
+  const rows = [];
+  let top = "", under = "";
+  if (known) {
+    const ratio = (p.width / p.height) / (sw / sh);
+    const covered = Math.round(Math.min(ratio, 1 / ratio) * 100), rest = 100 - covered;
+    const wider = ratio > 1;
+    if (fit === "whole") {
+      top = "All shown";
+      under = rest ? `Soft border on ${rest}% of the screen, at the ${wider ? "top and bottom" : "sides"}` : "It fills the screen";
+    } else {
+      top = `${covered}% shown`;
+      under = rest ? `${rest}% cut from ${wider ? "the sides" : "top and bottom"}` : "Nothing is cut";
+    }
+    const scale = (fit === "whole" ? Math.min : Math.max)(sw / p.width, sh / p.height);
+    rows.push(["Picture", `${p.width} × ${p.height}`]);
+    rows.push([sw >= 3840 ? "On a 4K screen" : "On screen", scale > 1.02 ? `Enlarged ${scale.toFixed(1)}×` : "Full sharpness"]);
+  }
+  if (p.bytes) rows.push(["File", p.bytes >= 1e6 ? `${(p.bytes / 1e6).toFixed(1)} MB` : `${Math.max(Math.round(p.bytes / 1e3), 1)} KB`]);
+  if (p.added) rows.push(["Added", new Date(p.added).toLocaleDateString([], { dateStyle: "medium" })]);
+  return `${top ? `<b>${top}</b><span>${under}</span>` : ""}
+    <dl>${rows.map(([name, value]) => `<dt>${name}</dt><dd>${esc(value)}</dd>`).join("")}</dl>`;
 }
 
 // The window shows what a filled screen keeps. Only one direction is ever cut.
@@ -823,12 +860,13 @@ function bulkDelete() {
 
 function editRow(row, p) {
   editing = p.id;
+  row.classList.add("editing");
   row.innerHTML = `
     <div class="art-text">
       <input type="text" class="inp" form="none" data-f="title" maxlength="120" value="${esc(p.title)}" aria-label="Title" placeholder="Title">
       <input type="text" class="inp" form="none" data-f="artist" maxlength="120" value="${esc(p.artist)}" aria-label="Artist" placeholder="Artist">
       <select class="inp" form="none" data-f="folder" aria-label="Folder">${folderOptions(p.folder)}</select>
-      ${fitChoice(artUrl(p.id) + "/image", p.fit, p.crop)}
+      ${fitChoice(artUrl(p.id) + "/image", p.fit, p.crop, `<div class="fit-stats" aria-live="polite">${fitStats(p, p.fit)}</div>`)}
     </div>
     <button type="button" class="btn small" data-act="save">Save</button>
     <button type="button" class="btn small ghost" data-act="cancel">Cancel</button>`;

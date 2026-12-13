@@ -106,6 +106,7 @@ def _painting(name: str, current: str | None, library, meta: dict, details: dict
         "width": facts["width"],
         "height": facts["height"],
         "bytes": facts["bytes"],
+        "added": facts["added"],
         "image": f"{base}/image",
         "thumb": f"{base}/thumb?v={facts['version']}",
     }
@@ -155,6 +156,7 @@ async def list_art(request: web.Request) -> web.Response:
             "current": current,
             "rotation": _rotation(request, snapshot),
             "default_fit": request.app[SERVICE].settings.bg_fit,
+            "screen": list(request.app[SERVICE].settings.output_size),
             "trash": library.trash(meta=meta),
             "trash_days": TRASH_DAYS,
         }

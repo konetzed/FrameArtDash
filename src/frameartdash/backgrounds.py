@@ -12,7 +12,7 @@ import threading
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from PIL import Image, ImageEnhance, ImageFilter, ImageOps, UnidentifiedImageError
+from PIL import Image, ImageCms, ImageEnhance, ImageFilter, ImageOps, UnidentifiedImageError
 
 from frameartdash.files import atomic_write
 
@@ -104,7 +104,8 @@ def frame_image(img: Image.Image, size: tuple[int, int], fit: str, crop: float =
 
 def _write_jpeg(img: Image.Image, path: Path, quality: int) -> None:
     buf = io.BytesIO()
-    img.save(buf, "JPEG", quality=quality)
+    # At high quality keep color at full resolution, for sharp color edges.
+    img.save(buf, "JPEG", quality=quality, subsampling=0 if quality >= 90 else 2)
     atomic_write(path, buf.getvalue())
 
 
@@ -121,8 +122,26 @@ def crop_position(value: object) -> float:
 # -- reading pictures ------------------------------------------------------------------
 
 
+def _to_srgb(img: Image.Image) -> Image.Image:
+    """``img`` in RGB with standard sRGB colors, whatever color profile it came with."""
+    profile = img.info.get("icc_profile")
+    if img.mode not in ("RGB", "CMYK", "L"):
+        img = img.convert("RGB")
+    if profile:
+        try:
+            return ImageCms.profileToProfile(
+                img,
+                ImageCms.ImageCmsProfile(io.BytesIO(profile)),
+                ImageCms.createProfile("sRGB"),
+                outputMode="RGB",
+            )
+        except (ImageCms.PyCMSError, OSError, ValueError):
+            pass  # a broken or mismatched profile: take the numbers as they are
+    return img.convert("RGB")
+
+
 def open_picture(data: bytes) -> Image.Image:
-    """The uploaded picture, upright and in RGB. Refuses what the app does not support."""
+    """The uploaded picture, upright and in sRGB. Refuses what the app does not support."""
     if data[4:8] == b"ftyp" and data[8:12] in _HEIF_BRANDS:
         kind = "AVIF" if data[8:12] == b"avif" else "HEIC"
         raise BackgroundError(f"{kind} isn't supported yet. {FORMAT_HINT}")
@@ -132,7 +151,7 @@ def open_picture(data: bytes) -> Image.Image:
                 raise BackgroundError(f"{img.format} isn't supported. {FORMAT_HINT}")
             if img.width * img.height > MAX_PIXELS:
                 raise BackgroundError("Image is larger than 8K")
-            return ImageOps.exif_transpose(img).convert("RGB")
+            return _to_srgb(ImageOps.exif_transpose(img))
     except Image.DecompressionBombError:
         raise BackgroundError("Image is larger than 8K") from None
     except (UnidentifiedImageError, OSError) as e:
@@ -477,7 +496,7 @@ class Backgrounds:
         except OSError:
             pass
         with Image.open(path) as img:
-            _write_jpeg(frame_image(img.convert("RGB"), size, info["fit"], info["crop"]), framed, 92)
+            _write_jpeg(frame_image(img.convert("RGB"), size, info["fit"], info["crop"]), framed, 95)
         return framed
 
     def _name(self, filename: str) -> str:
@@ -512,15 +531,18 @@ class Backgrounds:
         try:
             # The thumbnail first: the painting counts as soon as its own file is there.
             _write_jpeg(frame_image(img, THUMB, fit, crop), self._thumb(name), 80)
-            _write_jpeg(img, self.dir / name, 92)
+            _write_jpeg(img, self.dir / name, 95)
             self._framed(name).unlink(missing_ok=True)
-            entry = {"title": _clean(title), "artist": _clean(artist), "folder": folder}
+            # The painting's file name is shortened and lowercased; the title keeps it whole.
+            title = _clean(title) or _clean(Path(filename).stem.replace("_", " "))
+            entry = {"title": title, "artist": _clean(artist), "folder": folder}
             entry = {k: v for k, v in entry.items() if v}
             if fit != "fill":
                 entry["fit"] = fit
             if crop != CENTER:
                 entry["crop"] = crop
             entry |= {"width": img.width, "height": img.height, "sig": _pack_signature(signature(img))}
+            entry["added"] = datetime.now().astimezone().isoformat(timespec="seconds")
             with _META_LOCK:
                 meta = self._meta()
                 # Replaces anything left over under a reused name.
@@ -538,7 +560,7 @@ class Backgrounds:
             return 0
 
     def details(self, names: list[str], meta: dict) -> dict[str, dict]:
-        """Size in pixels and bytes, and the thumbnail version, of each painting."""
+        """Size in pixels and bytes, upload time and thumbnail version of each painting."""
         found, learned = {}, {}
         for name in names:
             entry = meta["paintings"].get(name) or {}
@@ -550,14 +572,19 @@ class Backgrounds:
                     learned[name] = {"width": width, "height": height}
                 except OSError:
                     width = height = 0
+            added = entry.get("added")
             try:
-                size = (self.dir / name).stat().st_size
+                stat = (self.dir / name).stat()
+                size = stat.st_size
+                if not isinstance(added, str):  # uploaded before this was kept: the file's own time
+                    added = datetime.fromtimestamp(stat.st_mtime).astimezone().isoformat(timespec="seconds")
             except OSError:
                 size = 0
             found[name] = {
                 "width": width,
                 "height": height,
                 "bytes": size,
+                "added": added if isinstance(added, str) else None,
                 "version": self.thumb_version(name),
             }
         self._remember(learned)

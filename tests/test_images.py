@@ -7,7 +7,7 @@ import io
 from datetime import datetime, timedelta
 
 from aiohttp import FormData
-from PIL import Image, ImageDraw
+from PIL import Image, ImageCms, ImageDraw, JpegImagePlugin
 from test_api_v1 import _picture, bearer, client, login, upload  # noqa: F401
 
 from frameartdash.backgrounds import TRASH_DAYS, Backgrounds
@@ -131,3 +131,53 @@ async def test_crop_through_the_api(client):
     for bad in (-0.1, 1.5, "0.5", True, None):
         resp = await client.patch(f"/api/v1/art/{art['id']}", json={"crop": bad}, headers=headers)
         assert resp.status == 400, bad
+
+
+def _swapped_profile() -> bytes:
+    """sRGB with its red and blue primaries exchanged: a profile that visibly matters."""
+    icc = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB")).tobytes()
+    return icc.replace(b"rXYZ", b"????").replace(b"bXYZ", b"rXYZ").replace(b"????", b"bXYZ")
+
+
+def test_upload_converts_a_color_profile_to_srgb(tmp_path):
+    library = Backgrounds(tmp_path)
+    buf = io.BytesIO()
+    Image.new("RGB", (160, 90), (220, 20, 20)).save(buf, "JPEG", icc_profile=_swapped_profile())
+    name = library.add("red.jpg", buf.getvalue())
+    for path in (library.path(name), library.path(name, thumb=True)):
+        with Image.open(path) as saved:
+            red, _, blue = saved.getpixel((5, 5))
+            assert blue > 180 and red < 60  # what the profile says the picture looks like
+
+    broken = io.BytesIO()
+    Image.new("RGB", (160, 90), (220, 20, 20)).save(broken, "JPEG", icc_profile=b"not a profile")
+    with Image.open(library.path(library.add("odd.jpg", broken.getvalue()))) as saved:
+        assert saved.getpixel((5, 5))[0] > 180
+
+
+def test_saved_painting_keeps_color_detail_and_drops_photo_data(tmp_path):
+    library = Backgrounds(tmp_path)
+    exif = Image.Exif()
+    exif[0x010F] = "SomeCamera"
+    buf = io.BytesIO()
+    Image.new("RGB", (160, 90), (10, 120, 200)).save(buf, "JPEG", exif=exif)
+    name = library.add("a.jpg", buf.getvalue(), fit="whole")
+    for path in (library.path(name), library.screen_file(library.path(name), (320, 180))):
+        with Image.open(path) as saved:
+            assert JpegImagePlugin.get_sampling(saved) == 0  # full color resolution
+            assert not saved.getexif()
+
+
+def test_upload_keeps_the_whole_name_as_the_title_and_the_time(tmp_path):
+    library = Backgrounds(tmp_path)
+    long = "Claude Monet - Water Lilies and the Japanese Bridge"
+    name = library.add(f"{long}.jpg", _scene())
+    assert len(name) <= 44 and library.info(name)["title"] == long
+    named = library.add("x.jpg", _scene(1), title="Mine")
+    assert library.info(named)["title"] == "Mine"
+
+    meta = library._meta()
+    added = library.details([name], meta)[name]["added"]
+    assert datetime.fromisoformat(added).tzinfo
+    del meta["paintings"][name]["added"]  # as uploaded by an earlier version
+    assert datetime.fromisoformat(library.details([name], meta)[name]["added"]).tzinfo
