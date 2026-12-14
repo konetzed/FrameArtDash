@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from contextlib import asynccontextmanager
 
@@ -122,6 +123,82 @@ class Frame:
     async def current(self) -> str | None:
         data = await self.tv.get_current()
         return data.get("content_id")
+
+    async def screen(self) -> dict:
+        """The TV's own Art Mode settings. What this model does not report is left out."""
+        failures: list[Exception] = []
+
+        async def ask(request):
+            try:
+                return await request()
+            except Exception as e:  # noqa: BLE001 - older TVs do not know every request
+                log.debug("TV setting not read: %s", e)
+                failures.append(e)
+                return None
+
+        out = _screen_settings(await ask(self.tv.get_artmode_settings))
+        slideshow = await ask(self.tv.get_slideshow_status)
+        if isinstance(slideshow, dict) and "value" in slideshow:
+            out["slideshow"] = str(slideshow["value"]).lower() != "off"
+        if not out:
+            raise failures[0] if failures else FrameError("the TV reported no settings")
+        # Asked last: a failed read answers "art" too, so it says nothing about the TV by itself.
+        mode = await ask(self.tv.get_art_picture_mode)
+        if mode is not None:
+            out["picture_mode"] = "photo" if str(mode) == "1" else "art"
+        return out
+
+    async def set_screen(self, name: str, value) -> None:
+        """Change one TV setting; ``name`` and ``value`` are as ``check_screen_value`` allows."""
+        if name == "slideshow":
+            await self.tv.set_slideshow_status(0)
+        elif name == "picture_mode":
+            await self.tv.set_art_picture_mode(SamsungTVAsyncArt.ART_PICTURE_MODE_ART)
+        elif name == "light_sensor":
+            await self.tv.set_brightness_sensor_setting(value)
+        else:
+            await getattr(self.tv, f"set_{name}")(value)
+
+
+SCREEN_NUMBERS = ("brightness", "color_temperature", "motion_sensitivity")
+
+
+def check_screen_value(name: str, value) -> None:
+    """Raises ValueError unless this is a change to the TV that the app offers."""
+    if name in SCREEN_NUMBERS:
+        ok = type(value) is int and -100 <= value <= 100  # the TV refuses what is out of its range
+    elif name == "motion_timer":
+        ok = isinstance(value, str) and (value == "off" or (value.isdecimal() and len(value) <= 4))
+    elif name == "light_sensor":
+        ok = isinstance(value, bool)
+    elif name == "slideshow":
+        ok = value is False  # only off: the app's own rotation changes the paintings
+    elif name == "picture_mode":
+        ok = value == "art"
+    else:
+        raise ValueError("unknown TV setting")
+    if not ok:
+        raise ValueError(f"not a valid value for {name}")
+
+
+def _screen_settings(items) -> dict:
+    """``get_artmode_settings`` items in the shape the web page uses."""
+    out: dict = {}
+    for item in items if isinstance(items, list) else []:
+        try:
+            name, value = item["item"], item["value"]
+            if name in SCREEN_NUMBERS:
+                out[name] = {"value": int(value), "min": int(item["min"]), "max": int(item["max"])}
+            elif name == "motion_timer":
+                options = item["valid_values"]
+                if isinstance(options, str):
+                    options = json.loads(options)
+                out[name] = {"value": str(value), "options": [str(o) for o in options]}
+            elif name == "brightness_sensor_setting":
+                out["light_sensor"] = str(value).lower() == "on"
+        except (KeyError, TypeError, ValueError):
+            log.debug("Unexpected TV setting: %r", item)
+    return out
 
 
 @asynccontextmanager

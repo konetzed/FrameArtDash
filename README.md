@@ -42,6 +42,7 @@ FrameArtDash is a small Docker service for the Art Mode of a Samsung The Frame T
 - **Your paintings:** upload pictures, sort them into folders such as fine art and family photos, and rotate within the folder on the Frame. Each picture can fill the screen, cropped where you choose, be shown whole on a soft border, or sit anywhere in between with a zoom slider. Deleted pictures wait in a trash for 30 days. JPEG, PNG and WebP up to 30 MB and 8K.
 - **Gallery look:** the sharp dashboard sits centered as a "canvas" with a drop shadow. The background is a blurred copy of the dashboard, an image you upload in the UI, or a gradient. An optional canvas texture is available.
 - **Only uploads on change:** cards upload when something they show changes; a dashboard is compared with the last upload by perceptual hash. Otherwise nothing is sent, so the TV does not fade between identical images. A minimum time between uploads is optional.
+- **The TV's own screen settings:** brightness, color temperature, light sensor, motion sensitivity and the screen-off timer from the web UI, with a warning if the TV's slideshow is on or its picture mode is Photo.
 - **Keeps the TV tidy:** the new image is selected first and the old one deleted afterwards. The image on screen is never deleted. Orphans from crashed runs are cleaned up at startup.
 - **Doesn't interrupt TV use:** the image is selected with `show=False`. Cycles are skipped when the TV is off, outside the active hours, or (optionally) when it is not in Art Mode.
 - **Home Assistant integration:** `POST /refresh` with an API key for automations, `GET /healthz` for monitoring.
@@ -186,6 +187,8 @@ All settings are edited in the web UI and stored in `/data/settings.json` (keep 
 | `ONLY_IN_ARTMODE` | `false` | Only upload while the TV is in Art Mode |
 | `CLEANUP_UNMANAGED` | `false` | ⚠️ Also delete **all other** uploaded `MY_*` pictures on the TV |
 | `UPLOAD_TIMEOUT` | `60` | Seconds to wait for the upload to finish |
+
+The **TV** tab also shows the TV's own Art Mode settings under **TV screen**: brightness, color temperature, light sensor, motion sensitivity and the screen-off timer, as far as the model reports them. They are read when you open the tab and stored on the TV, not in FrameArtDash: nothing changes unless you move a control, and a change applies right away. Only the signed-in web UI can do this; API keys cannot.
 
 ### Look
 

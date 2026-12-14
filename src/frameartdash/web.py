@@ -294,6 +294,23 @@ async def tv_info(request: web.Request) -> web.Response:
     return web.json_response(info)
 
 
+async def tv_screen(request: web.Request) -> web.Response:
+    return web.json_response(await request.app[SERVICE].tv_screen())
+
+
+async def set_tv_screen(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+        name, value = body["name"], body["value"]
+    except (ValueError, KeyError, TypeError):
+        return _json_error("expected a name and a value")
+    try:
+        frame_mod.check_screen_value(name, value)
+    except ValueError as e:
+        return _json_error(str(e))
+    return web.json_response(await request.app[SERVICE].tv_screen((name, value)))
+
+
 async def pair(request: web.Request) -> web.Response:
     pairing = request.app[WEBSTATE]["pairing"]
     settings = request.app[SERVICE].settings
@@ -641,6 +658,8 @@ def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool
     r.add_get("/api/preview.jpg", preview_image)
     r.add_get("/api/history/{name}", history_image)
     r.add_get("/api/tv", tv_info)
+    r.add_get("/api/tv/screen", tv_screen)
+    r.add_put("/api/tv/screen", set_tv_screen)
     r.add_post("/api/pair", pair)
     r.add_get("/api/api-key", get_api_key)
     r.add_post("/api/api-key", rotate_api_key)

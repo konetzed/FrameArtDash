@@ -44,6 +44,8 @@ FrameFactory = Callable[[Settings], Any]  # returns an async context manager yie
 ART_SESSION_S = 45.0
 ART_CONFIRM_S = 20.0
 ART_RETRY_S = 2.0
+# tv_screen(): how long one change and read of the TV's settings may take.
+SCREEN_SESSION_S = 30.0
 
 
 @dataclass
@@ -92,6 +94,7 @@ class Service:
         self.history = History(settings.data_dir / "history")
         self.lock = asyncio.Lock()
         self._art_lock = asyncio.Lock()
+        self._screen_lock = asyncio.Lock()
         self.last_result: CycleResult | None = None
         self.last_success: str | None = None
         self.last_jpeg: bytes | None = None
@@ -197,6 +200,38 @@ class Service:
                 log.debug("Art Mode not there yet: %s", e)
             await asyncio.sleep(ART_RETRY_S)
         return False
+
+    # -- the TV's own settings -----------------------------------------------
+
+    async def tv_screen(self, change: tuple[str, Any] | None = None) -> dict:
+        """The TV's Art Mode settings, after making ``change`` (name, value) if one is given.
+
+        Returns ``status``: ok (with ``screen``), tv_off, unreachable, test_mode, not_configured
+        or error.
+        """
+        s = self.settings
+        if s.dry_run:
+            return {"status": "test_mode"}
+        if not s.frame_host:
+            return {"status": "not_configured"}
+        async with self._screen_lock:
+            try:
+                async with asyncio.timeout(SCREEN_SESSION_S):
+                    async with self.frame_factory(s) as frame:
+                        power = await frame.power_state()
+                        if power not in frame_mod.POWER_ON_STATES:
+                            return {"status": "tv_off", "power": power}
+                        if change:
+                            await frame.set_screen(*change)
+                            log.info("TV setting %s set to %s", *change)
+                        return {"status": "ok", "screen": await frame.screen()}
+            except frame_mod.FrameUnreachable as e:
+                return {"status": "unreachable", "error": str(e)}
+            except TimeoutError:
+                return {"status": "error", "error": "the TV did not answer in time"}
+            except Exception as e:
+                log.warning("TV settings: %s", e)
+                return {"status": "error", "error": str(e) or type(e).__name__}
 
     # -- cycle ---------------------------------------------------------------
 
