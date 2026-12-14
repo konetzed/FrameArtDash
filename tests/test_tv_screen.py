@@ -5,12 +5,12 @@ from __future__ import annotations
 from contextlib import asynccontextmanager
 
 import pytest
+from test_web import client, login  # noqa: F401 - client is a fixture
 
 from frameartdash import frame as frame_mod
 from frameartdash.config import SettingsStore
 from frameartdash.service import Service
 from frameartdash.web import KEYS
-from tests.test_web import client, login  # noqa: F401 - client is a fixture
 
 # As a 2025 Frame (art API 6.0) answers, everything as text.
 ITEMS = [
