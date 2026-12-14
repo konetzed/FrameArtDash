@@ -110,7 +110,8 @@
   .screen-row { display:grid; grid-template-columns:200px minmax(0,320px) 40px; gap:12px; align-items:center; margin-top:12px; font-size:14px; }
   .screen-row input[type=range] { width:100%; accent-color:var(--gold); }
   .screen-warn { display:flex; flex-wrap:wrap; gap:10px; justify-content:space-between; align-items:center; margin-top:14px; padding:10px 14px; border:1px solid rgba(214,178,94,.35); background:rgba(214,178,94,.08); border-radius:12px; color:#e5d3a4; font-size:14px; }
-  @media (max-width: 600px) { .screen-row { grid-template-columns:1fr; gap:4px; } }
+  .screen-help { grid-column:2 / -1; margin-top:-8px; font-size:12px; color:var(--faint); }
+  @media (max-width: 600px) { .screen-row { grid-template-columns:1fr; gap:4px; } .screen-help { grid-column:1; margin-top:0; } }
 
   .art { border-radius:10px; }
   .art.over { outline:1.5px dashed var(--gold); outline-offset:8px; }
@@ -526,6 +527,7 @@ const tvBox = `
     <div class="row"><button class="btn primary" type="button" id="pairBtn">Start pairing</button>
       <label class="switch" style="padding:0"><input type="checkbox" id="pairForce"> Request a new token</label>
       <span class="msg" id="pairMsg"></span></div>
+    <div class="help-line" style="margin:10px 0 0">Request a new token: tick this if the TV has stopped accepting the app, so that it asks you to press Allow again.</div>
   </div>`;
 
 // -- the TV's own Art Mode settings -------------------------------------------
@@ -545,11 +547,18 @@ const SCREEN_STATES = {
   not_configured: "Enter and save the TV IP address first.",
 };
 const SCREEN_LABELS = { brightness: "Brightness", color_temperature: "Color temperature", motion_sensitivity: "Motion sensitivity" };
+const SCREEN_HELP = {
+  brightness: "How bright the painting is in Art Mode.",
+  color_temperature: "Tints the painting warmer or cooler in Art Mode.",
+  light_sensor: "While this is on, the TV sets its brightness to suit the light in the room.",
+  motion_sensitivity: "How easily the TV notices that someone is in the room.",
+  motion_timer: "The TV turns its screen off after this long with nobody moving, and on again when it senses someone.",
+};
 let screenBusy = false, screenShown = null;  // screenShown: what the TV last reported
 
 function screenHtml(sc) {
   const row = (name, label, control, value = "") =>
-    `<div class="screen-row"><label for="sc_${name}">${label}</label>${control}<span>${value}</span></div>`;
+    `<div class="screen-row"><label for="sc_${name}">${label}</label>${control}<span>${value}</span><span class="screen-help">${SCREEN_HELP[name]}</span></div>`;
   const pick = (name, options, current) => `<select class="inp" id="sc_${name}" data-screen="${name}" form="none">${options.map(([v, text]) =>
     `<option value="${esc(v)}" ${String(v) === String(current) ? "selected" : ""}>${esc(text)}</option>`).join("")}</select>`;
   const slider = (name) => sc[name] && row(name, SCREEN_LABELS[name],
@@ -677,6 +686,7 @@ function paintingsHtml(f) {
         </select></label>
       <span class="msg" id="artMsg"></span>
     </div>
+    <div class="help-line">New uploads: how a painting you add fits the screen. You can change each one afterwards.</div>
     <div class="help-line">${FORMAT_LINE}</div>
   </div>`;
 }
