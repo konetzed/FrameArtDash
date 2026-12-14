@@ -98,9 +98,6 @@
   .switch input:checked { background:var(--gold); }
   .switch input:checked::after { transform:translateX(18px); }
   .secret-state { font-size:12px; color:var(--ok); margin-left:6px; }
-  .advanced-toggle { margin:24px 0 12px; }
-  .adv { display:none; }
-  .show-adv .adv { display:block; }
   .mode-cards .only-dashboard { display:none !important; }
   .savebar { display:flex; align-items:center; gap:14px; margin-top:28px; padding-top:20px; border-top:1px solid var(--line); }
   .msg { font-size:14px; color:var(--muted); }
@@ -256,7 +253,6 @@
     <div class="tabs" id="tabs"></div>
     <form id="settingsForm" autocomplete="off">
       <div id="panels"></div>
-      <div class="advanced-toggle"><label class="switch"><input type="checkbox" id="advToggle"> Show advanced settings</label></div>
       <div class="savebar">
         <button class="btn primary" type="submit">Save settings</button>
         <span class="msg" id="saveMsg"></span>
@@ -499,7 +495,7 @@ $("rotateKey").onclick = async () => {
 // -- settings ----------------------------------------------------------------
 function fieldHtml(f, value, secretSet) {
   const id = "f_" + f.key, help = f.help ? `<div class="help">${esc(f.help)}</div>` : "";
-  const cls = "field" + (f.advanced ? " adv" : "") + (f.only ? " only-" + f.only : "");
+  const cls = "field" + (f.only ? " only-" + f.only : "");
   let input;
   if (f.kind === "bool") {
     const on = String(value).toLowerCase() === "true";
@@ -1268,8 +1264,6 @@ $("copyNewKey").onclick = async () => {
   setTimeout(() => ($("copyNewKey").textContent = "Copy"), ok ? 1500 : 6000);
 };
 $("hideNewKey").onclick = hideNewKey;
-
-$("advToggle").onchange = (e) => $("panels").classList.toggle("show-adv", e.target.checked);
 
 $("settingsForm").onsubmit = async (e) => {
   e.preventDefault();

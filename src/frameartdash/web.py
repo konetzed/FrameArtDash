@@ -432,7 +432,6 @@ async def get_settings(request: web.Request) -> web.Response:
                     "kind": f.kind,
                     "help": f.help,
                     "options": f.options,
-                    "advanced": f.advanced,
                     "only": f.only,
                     "default": f.default,
                 }

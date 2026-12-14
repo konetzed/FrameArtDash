@@ -41,7 +41,6 @@ class Field:
     kind: str = "text"  # text | url | secret | number | bool | select | textarea | background
     help: str = ""
     options: tuple[str, ...] = ()
-    advanced: bool = False
     only: str = ""  # shown only for this LAYOUT
 
 
@@ -96,14 +95,11 @@ FIELDS: tuple[Field, ...] = (
         help="Force dark or light mode of the theme.",
         only="dashboard",
     ),
-    Field(
-        "HA_LANGUAGE", "Language", "Source", advanced=True, help="e.g. en, de. Default: from Home Assistant"
-    ),
+    Field("HA_LANGUAGE", "Language", "Source", help="e.g. en, de. Default: from Home Assistant"),
     Field(
         "TIME_ZONE",
         "Time zone",
         "Source",
-        advanced=True,
         help="e.g. Europe/Berlin. Default: from Home Assistant, else the container's TZ",
     ),
     Field("HIDE_CHROME", "Hide header and sidebar", "Source", "true", kind="bool", only="dashboard"),
@@ -111,7 +107,6 @@ FIELDS: tuple[Field, ...] = (
         "WAIT_SELECTOR",
         "Wait for selector",
         "Source",
-        advanced=True,
         help="CSS selector to wait for. Defaults to home-assistant in HA mode.",
         only="dashboard",
     ),
@@ -134,13 +129,12 @@ FIELDS: tuple[Field, ...] = (
         help="Time for charts and animations to finish",
         only="dashboard",
     ),
-    Field("EXTRA_CSS", "Extra CSS", "Source", kind="textarea", advanced=True, only="dashboard"),
+    Field("EXTRA_CSS", "Extra CSS", "Source", kind="textarea", only="dashboard"),
     Field(
         "BASIC_AUTH",
         "Basic auth",
         "Source",
         kind="secret",
-        advanced=True,
         help="user:password",
         only="dashboard",
     ),
@@ -149,14 +143,13 @@ FIELDS: tuple[Field, ...] = (
         "Extra headers",
         "Source",
         kind="textarea",
-        advanced=True,
         help='JSON object, e.g. {"X-Api-Key": "…"}',
         only="dashboard",
     ),
-    Field("RENDER_TIMEOUT", "Render timeout (s)", "Source", "60", kind="number", advanced=True),
+    Field("RENDER_TIMEOUT", "Render timeout (s)", "Source", "60", kind="number"),
     # TV
     Field("FRAME_HOST", "TV IP address", "TV", help="IP of the Samsung The Frame"),
-    Field("FRAME_PORT", "TV port", "TV", "8002", kind="number", advanced=True),
+    Field("FRAME_PORT", "TV port", "TV", "8002", kind="number"),
     Field("MATTE", "Matte", "TV", "none", help="none, shadowbox_polar, modern_apricot, …"),
     Field(
         "DRY_RUN",
@@ -175,7 +168,7 @@ FIELDS: tuple[Field, ...] = (
         kind="bool",
         help="Careful: removes every MY_* picture on the TV that FrameArtDash did not upload.",
     ),
-    Field("UPLOAD_TIMEOUT", "Upload timeout (s)", "TV", "60", kind="number", advanced=True),
+    Field("UPLOAD_TIMEOUT", "Upload timeout (s)", "TV", "60", kind="number"),
     # Look
     Field("STYLE", "Background", "Look", "blur", kind="select", options=STYLES),
     Field("BG_IMAGE", "Paintings", "Look", kind="background", help="Used with background = image"),
@@ -205,8 +198,8 @@ FIELDS: tuple[Field, ...] = (
     Field("CANVAS_PADDING", "Margin (%)", "Look", "8", kind="number", only="dashboard"),
     Field("CANVAS_SHADOW", "Drop shadow", "Look", "true", kind="bool", only="dashboard"),
     Field("CANVAS_TEXTURE", "Canvas texture", "Look", "false", kind="bool", only="dashboard"),
-    Field("OUTPUT_SIZE", "Output size", "Look", "3840x2160", advanced=True),
-    Field("JPEG_QUALITY", "JPEG quality", "Look", "90", kind="number", advanced=True),
+    Field("OUTPUT_SIZE", "Output size", "Look", "3840x2160"),
+    Field("JPEG_QUALITY", "JPEG quality", "Look", "90", kind="number"),
     # Schedule
     Field("INTERVAL_MIN", "Interval (min)", "Schedule", "10", kind="number"),
     Field(
@@ -234,8 +227,8 @@ FIELDS: tuple[Field, ...] = (
         help="Cards upload when anything they show changes. For a dashboard this is the smallest "
         "picture change (0–256) that counts. 0 uploads every cycle.",
     ),
-    Field("RETRIES", "Retries", "Schedule", "3", kind="number", advanced=True),
-    Field("DEBUG_IMAGES", "Keep debug images", "Schedule", "false", kind="bool", advanced=True),
+    Field("RETRIES", "Retries", "Schedule", "3", kind="number"),
+    Field("DEBUG_IMAGES", "Keep debug images", "Schedule", "false", kind="bool"),
 )
 
 FIELD_MAP = {f.key: f for f in FIELDS}
