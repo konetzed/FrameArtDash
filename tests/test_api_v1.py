@@ -29,11 +29,14 @@ async def client(tmp_path):
     store = SettingsStore({"DATA_DIR": str(tmp_path)})
     rendered = []
 
-    async def card_renderer(settings, layout):
+    async def card_page(settings, layout):
         rendered.append((settings, layout))
+        return "<p>cards</p>", None
+
+    async def card_renderer(settings, html, timezone_id):
         return _picture(size=(1920, 1080), fmt="PNG")
 
-    service = Service(store.load(), card_renderer=card_renderer)
+    service = Service(store.load(), card_renderer=card_renderer, card_page=card_page)
     shown = []
 
     async def show_now(settings):
@@ -129,6 +132,7 @@ async def test_art_key_is_limited_to_paintings(client):
         ("GET", "/api/v1/entities"),
         ("POST", "/api/v1/preview"),
         ("POST", "/api/v1/refresh"),
+        ("POST", "/api/v1/artmode"),
         ("GET", "/api/v1/status"),
     ]:
         assert (await client.request(method, path, headers=headers, json={})).status == 403, path

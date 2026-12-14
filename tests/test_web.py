@@ -234,3 +234,14 @@ async def test_card_editor_error_page_does_not_echo_the_exception(client, monkey
     body = await resp.text()
     assert resp.status == 200 and "Could not load data from Home Assistant" in body
     assert "<script>" not in body and "10.1.2.3" not in body
+
+
+async def test_artmode_uses_the_refresh_key_or_an_agent_key(client):
+    async def art_mode():
+        return {"status": "tv_off", "power_before": "standby"}
+
+    client.service.art_mode = art_mode
+    assert (await client.post("/artmode")).status == 401
+    assert (await client.post("/artmode", headers={"Authorization": "Bearer nope"})).status == 401
+    resp = await client.post("/artmode", headers={"Authorization": f"Bearer {client.auth.api_key}"})
+    assert resp.status == 409 and (await resp.json())["status"] == "tv_off"

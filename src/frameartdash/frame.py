@@ -85,6 +85,15 @@ class Frame:
         """One of 'off', 'standby', 'tv', 'art' or 'on'."""
         return await self.tv.get_power_state()
 
+    async def art_mode(self) -> bool:
+        """True when the TV reports that Art Mode is on."""
+        return str(await self.tv.get_artmode()).lower() == "on"
+
+    async def enter_art_mode(self, timeout: float) -> bool:
+        """Ask the TV to switch to Art Mode; True once it reports the switch. It cannot wake a TV
+        that is off, and one that is still booting may ignore the request."""
+        return bool(await self.tv.set_artmode("on", timeout=timeout))
+
     async def upload(self, jpeg: bytes) -> str:
         content_id = await self.tv.upload(
             jpeg,

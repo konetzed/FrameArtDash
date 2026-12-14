@@ -41,7 +41,7 @@ FrameArtDash is a small Docker service for the Art Mode of a Samsung The Frame T
 - **Any web page:** a generic mode with optional Basic Auth and extra HTTP headers.
 - **Your paintings:** upload pictures, sort them into folders such as fine art and family photos, and rotate within the folder on the Frame. Each picture can fill the screen, cropped where you choose, be shown whole on a soft border, or sit anywhere in between with a zoom slider. Deleted pictures wait in a trash for 30 days. JPEG, PNG and WebP up to 30 MB and 8K.
 - **Gallery look:** the sharp dashboard sits centered as a "canvas" with a drop shadow. The background is a blurred copy of the dashboard, an image you upload in the UI, or a gradient. An optional canvas texture is available.
-- **Only uploads on change:** a perceptual hash is compared with the last upload. If nothing relevant changed, nothing is sent, so the TV does not fade between identical images.
+- **Only uploads on change:** cards upload when something they show changes; a dashboard is compared with the last upload by perceptual hash. Otherwise nothing is sent, so the TV does not fade between identical images. A minimum time between uploads is optional.
 - **Keeps the TV tidy:** the new image is selected first and the old one deleted afterwards. The image on screen is never deleted. Orphans from crashed runs are cleaned up at startup.
 - **Doesn't interrupt TV use:** the image is selected with `show=False`. Cycles are skipped when the TV is off, outside the active hours, or (optionally) when it is not in Art Mode.
 - **Home Assistant integration:** `POST /refresh` with an API key for automations, `GET /healthz` for monitoring.
@@ -210,7 +210,8 @@ All settings are edited in the web UI and stored in `/data/settings.json` (keep 
 |---|---|---|
 | `INTERVAL_MIN` | `10` | Minutes between cycles. Uploading a 4K JPEG takes a few seconds; below ~5 minutes makes little sense. |
 | `ACTIVE_HOURS` | `06-23` | Time window for scheduled cycles (`HH[:MM]-HH[:MM]`, may wrap midnight; `always` disables it) |
-| `DIFF_THRESHOLD` | `4` | Minimum perceptual hash distance (0–256) that counts as a change. `0` uploads every cycle. |
+| `MIN_UPLOAD_MIN` | `0` | Minimum minutes between scheduled uploads. A change that comes sooner waits, then goes up with the latest values. Pushing by hand and `POST /refresh` do not wait. `0` = no minimum. |
+| `DIFF_THRESHOLD` | `4` | Cards upload when anything they show changes. For a dashboard: minimum perceptual hash distance (0–256) that counts as a change. `0` uploads every cycle. |
 | `RETRIES` | `3` | Attempts for render, upload and select, with exponential backoff |
 | `DEBUG_IMAGES` | `false` | Keep the last screenshot and composed image in `/data/debug/` |
 
@@ -247,6 +248,7 @@ Call `rest_command.frameartdash_refresh` when someone enters the room. A refresh
 |---|---|---|
 | `GET /` | password | Web UI |
 | `POST /refresh` | API key | Start a cycle now (`202 Accepted`, or `409` if one is already running). Send the key as `Authorization: Bearer <key>`. |
+| `POST /artmode` | API key | Switch a TV that is on (watching TV or an app) to Art Mode with a fresh picture. It draws and uploads first, so allow up to two minutes. `200` when the TV is in Art Mode (`changed` is `false` if it already was), `409` if the TV is off or in standby (or a switch is already running), `503` if it cannot be reached, `504` if it did not confirm. It never turns Art Mode off or wakes a TV. |
 | `GET /healthz` | none | `200` while the scheduler runs |
 | `/api/v1/*` | API key or password | For agents and apps, see [docs/API.md](docs/API.md) |
 | `/api/*` | password | JSON API used by the web UI |
@@ -277,7 +279,7 @@ The image's entrypoint is `fad`, and `run` is the default command. The other com
 - **`ms.channel.timeOut` / no Allow prompt.** Turn the TV on and start pairing again with *Request a new token*.
 - **Login page in the image.** The Home Assistant token is invalid, or *Home Assistant URL* doesn't match the origin of the dashboard URL.
 - **Header still visible.** The HA frontend layout changes from time to time. Use *Extra CSS*, or kiosk-mode with `?kiosk`.
-- **Nothing gets uploaded.** The dashboard may not have changed enough. Lower the change threshold, or click **Push to the Frame now**.
+- **Nothing gets uploaded.** Nothing on the cards changed, the minimum time between uploads is not over, or a dashboard has not changed enough (lower the change threshold). **Push to the Frame now** uploads anyway.
 - **Inspect what is rendered.** Click **Render preview**, or enable *Keep debug images* and look at `/data/debug/`.
 
 ## Development

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass, field
@@ -20,17 +22,28 @@ from frameartdash.state import State, StateStore
 log = logging.getLogger(__name__)
 
 Renderer = Callable[[Settings], Awaitable[bytes]]
-CardRenderer = Callable[[Settings, dict], Awaitable[bytes]]
+CardPage = Callable[[Settings, dict], Awaitable[tuple[str, str | None]]]  # (html, time zone)
+CardRenderer = Callable[[Settings, str, str | None], Awaitable[bytes]]
 
 
-async def render_cards(settings: Settings, layout: dict) -> bytes:
+async def build_card_page(settings: Settings, layout: dict) -> tuple[str, str | None]:
     from frameartdash.cards import page
 
-    html, tz = await page.build(settings, layout, inline=True)
-    return await render_mod.render_html(settings, html, tz)
+    return await page.build(settings, layout, inline=True)
+
+
+def page_fingerprint(html: str, timezone_id: str | None) -> str:
+    """Identifies everything a card page shows: values, icons, dates and the background."""
+    return hashlib.sha256(f"{timezone_id}\n{html}".encode()).hexdigest()
 
 
 FrameFactory = Callable[[Settings], Any]  # returns an async context manager yielding a Frame
+
+# art_mode(): how long one TV session may take, how long the TV has to confirm Art Mode, and the
+# pause before asking again.
+ART_SESSION_S = 45.0
+ART_CONFIRM_S = 20.0
+ART_RETRY_S = 2.0
 
 
 @dataclass
@@ -65,16 +78,20 @@ class Service:
         renderer: Renderer = render_mod.render,
         frame_factory: FrameFactory = frame_mod.connect,
         clock: Callable[[], datetime] = datetime.now,
-        card_renderer: CardRenderer = render_cards,
+        card_renderer: CardRenderer = render_mod.render_html,
+        card_page: CardPage = build_card_page,
     ) -> None:
         self.settings = settings
         self.renderer = renderer
         self.card_renderer = card_renderer
+        self.card_page = card_page
+        self._upload_wait = 0.0  # seconds the last cycle was held back by MIN_UPLOAD_MIN
         self.frame_factory = frame_factory
         self.clock = clock
         self.store = StateStore(settings.state_file)
         self.history = History(settings.data_dir / "history")
         self.lock = asyncio.Lock()
+        self._art_lock = asyncio.Lock()
         self.last_result: CycleResult | None = None
         self.last_success: str | None = None
         self.last_jpeg: bytes | None = None
@@ -90,6 +107,7 @@ class Service:
         # The look may have changed even if the dashboard did not: skip the diff once.
         state = self.store.load()
         state.last_hash = None
+        state.last_page = None
         self.store.save(state)
         self.preview_pending = True
         self._wake.set()
@@ -109,10 +127,76 @@ class Service:
         async with self.lock:
             if settings.layout == "cards":
                 layout = layout or LayoutStore(settings.cards_file).load()
-                shot = compose.load(await self.card_renderer(settings, layout))
+                html, tz = await self.card_page(settings, layout)
+                shot = compose.load(await self.card_renderer(settings, html, tz))
                 return shot if shot.size == settings.output_size else shot.resize(settings.output_size)
             shot = compose.load(await self.renderer(settings))
             return await asyncio.to_thread(compose.compose, shot, settings)
+
+    # -- art mode ------------------------------------------------------------
+
+    async def art_mode(self) -> dict:
+        """Switch a TV that is on to Art Mode, with a fresh picture. Never switches it off.
+
+        Returns ``status``: art, tv_off, unreachable, not_confirmed, busy, test_mode,
+        not_configured or error.
+        """
+        s = self.settings
+        if s.dry_run:
+            return {"status": "test_mode"}
+        if not s.frame_host:
+            return {"status": "not_configured"}
+        if self._art_lock.locked():
+            return {"status": "busy"}
+        async with self._art_lock:
+            try:
+                return await self._enter_art_mode(s)
+            except frame_mod.FrameUnreachable as e:
+                return {"status": "unreachable", "error": str(e)}
+            except TimeoutError:
+                return {"status": "not_confirmed", "error": "the TV did not answer in time"}
+            except Exception as e:
+                log.warning("Switching to Art Mode failed: %s", e)
+                return {"status": "error", "error": str(e) or type(e).__name__}
+
+    async def _enter_art_mode(self, s: Settings) -> dict:
+        async with asyncio.timeout(ART_SESSION_S):
+            async with self.frame_factory(s) as frame:
+                power = await frame.power_state()
+        if power not in frame_mod.POWER_ON_STATES:
+            return {"status": "tv_off", "power_before": power}
+        if power == "art":
+            return {"status": "art", "power_before": power, "changed": False}
+
+        # Fresh picture first, so an old one does not show. A failed cycle does not stop the switch.
+        cycle = await self.run_cycle(force=True)
+        log.info("Switching the TV to Art Mode (it was %s, cycle %s)", power, cycle.status)
+        async with asyncio.timeout(ART_SESSION_S):
+            async with self.frame_factory(s) as frame:
+                if not await self._confirm_art_mode(frame):
+                    return {"status": "not_confirmed", "power_before": power, "cycle": cycle.status}
+                # Some Frames keep showing the previous picture until the new one is selected again.
+                current = self.store.load().current_id
+                if current and cycle.status == "uploaded":
+                    try:
+                        await frame.select(current, show=True)
+                    except Exception as e:
+                        log.warning("Showing %s after the Art Mode switch failed: %s", current, e)
+        if cycle.status != "uploaded":  # e.g. ONLY_IN_ARTMODE held it back while an app was on
+            cycle = await self.run_cycle(force=True)
+        return {"status": "art", "power_before": power, "changed": True, "cycle": cycle.status}
+
+    async def _confirm_art_mode(self, frame) -> bool:
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + ART_CONFIRM_S
+        while (left := deadline - loop.time()) > 0:
+            try:
+                if await frame.enter_art_mode(left) or await frame.art_mode():
+                    return True
+            except Exception as e:  # the TV may not answer in the middle of a switch
+                log.debug("Art Mode not there yet: %s", e)
+            await asyncio.sleep(ART_RETRY_S)
+        return False
 
     # -- cycle ---------------------------------------------------------------
 
@@ -142,6 +226,7 @@ class Service:
             return CycleResult("skipped", reason=s.not_configured_reason)
 
         state = self.store.load()
+        self._upload_wait = 0.0
         if not upload:
             await self._render_and_compose(state, force=True)
             return CycleResult("rendered", reason="preview, not uploaded")
@@ -155,6 +240,11 @@ class Service:
             result = CycleResult("skipped", reason="no TV IP address configured")
         elif not force and not in_window(s.active_hours, self.clock().time()):
             result = CycleResult("skipped", reason="outside active hours")
+        elif not force and (wait := self._seconds_to_wait(state)):
+            self._upload_wait = wait
+            result = CycleResult(
+                "skipped", reason=f"{math.ceil(wait / 60)} min left of the minimum time between uploads"
+            )
         else:
             try:
                 result = await self._push(state, force)
@@ -166,6 +256,18 @@ class Service:
             result.reason += "; preview rendered"
         return result
 
+    def _seconds_to_wait(self, state: State) -> float:
+        """How much of MIN_UPLOAD_MIN is left. Nothing right after the settings changed."""
+        minimum = self.settings.min_upload_min * 60
+        if not minimum or not state.last_upload or state.last_hash is None:
+            return 0.0
+        try:
+            since = self.clock().astimezone() - datetime.fromisoformat(state.last_upload)
+        except (TypeError, ValueError):
+            return 0.0
+        # A clock that was set back must not hold uploads for longer than the minimum.
+        return max(0.0, min(minimum, minimum - since.total_seconds()))
+
     async def _push(self, state: State, force: bool) -> CycleResult:
         s = self.settings
         async with self.frame_factory(s) as frame:
@@ -175,9 +277,10 @@ class Service:
             if s.only_in_artmode and power != "art":
                 return CycleResult("skipped", reason=f"TV is not in art mode ({power})")
 
-            image, jpeg, new_hash, distance = await self._render_and_compose(state, force=force)
+            image, jpeg, new_hash, new_page, distance = await self._render_and_compose(state, force=force)
             if jpeg is None:
-                return CycleResult("unchanged", reason=f"hash distance {distance}", distance=distance)
+                reason = "nothing on the cards changed" if new_page else f"hash distance {distance}"
+                return CycleResult("unchanged", reason=reason, distance=distance)
 
             content_id = await retry(lambda: frame.upload(jpeg), s.retries, "Upload")
             log.info("Uploaded %s (%d KiB)", content_id, len(jpeg) // 1024)
@@ -189,6 +292,7 @@ class Service:
             await retry(lambda: frame.select(content_id, show=power == "art"), s.retries, "Select")
             state.current_id = content_id
             state.last_hash = new_hash
+            state.last_page = new_page
             now = self.clock().astimezone()
             state.last_upload = now.isoformat(timespec="seconds")
             self.store.save(state)
@@ -199,19 +303,29 @@ class Service:
             return CycleResult("uploaded", content_id=content_id, distance=distance, deleted=deleted)
 
     async def _render_and_compose(self, state: State, force: bool):
-        """Returns (image, jpeg, hash, distance); image and jpeg are None if unchanged."""
+        """Returns (image, jpeg, hash, page, distance); image and jpeg are None if unchanged.
+
+        Cards are compared by what the page says, so a changed digit counts and nothing has to be
+        rendered when it is the same. A dashboard can only be compared as a picture.
+        """
         s = self.settings
         started = time.monotonic()
+        compare = not force and s.diff_threshold > 0
+        new_page = None
         if s.layout == "cards":
             layout = LayoutStore(s.cards_file).load()
-            png = await retry(lambda: self.card_renderer(s, layout), s.retries, "Render")
+            html, tz = await retry(lambda: self.card_page(s, layout), s.retries, "Load cards")
+            new_page = page_fingerprint(html, tz)
+            if compare and new_page == state.last_page:
+                return None, None, state.last_hash, new_page, None
+            png = await retry(lambda: self.card_renderer(s, html, tz), s.retries, "Render")
         else:
             png = await retry(lambda: self.renderer(s), s.retries, "Render")
         shot = compose.load(png)
         new_hash = await asyncio.to_thread(compose.image_hash, shot)
         distance = compose.hash_distance(state.last_hash, new_hash)
-        if not force and s.diff_threshold > 0 and distance is not None and distance < s.diff_threshold:
-            return None, None, new_hash, distance
+        if compare and new_page is None and distance is not None and distance < s.diff_threshold:
+            return None, None, new_hash, new_page, distance
 
         if s.layout == "cards":
             # The card page already is the finished picture.
@@ -230,7 +344,7 @@ class Service:
         await asyncio.to_thread(self.history.save_preview, jpeg, png, info)
         if s.debug_images:
             self._save_debug(png, jpeg)
-        return image, jpeg, new_hash, distance
+        return image, jpeg, new_hash, new_page, distance
 
     def _save_debug(self, png: bytes, jpeg: bytes) -> None:
         try:
@@ -291,6 +405,8 @@ class Service:
             self._wake.clear()
             await self.run_cycle()
             interval = self.settings.interval_min * 60
+            if self._upload_wait:  # look again as soon as the minimum time is over
+                interval = min(interval, self._upload_wait + 1)
             self.next_run = self.clock() + timedelta(seconds=interval)
             try:
                 await asyncio.wait_for(self._wake.wait(), timeout=interval)

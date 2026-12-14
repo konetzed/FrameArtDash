@@ -47,6 +47,7 @@ The server speaks plain HTTP. Away from your own network, use a VPN or a reverse
 | `GET /entities` | agent | Every Home Assistant entity with its current state, cached for 30 s (`?fresh=1`) |
 | `POST /preview` | agent | Render and return a JPEG; saves and uploads nothing (`?width=` 320 to 3840, default 1920) |
 | `POST /refresh` | agent | Run a cycle now (`202`, or `409` if one is running) |
+| `POST /artmode` | agent | Switch a TV that is on to Art Mode with a fresh picture; answers when done, so allow up to two minutes. `200`, `409` (off, standby or busy), `503` unreachable, `504` not confirmed |
 
 A painting is in one folder or none. Rotation stays in the folder on the Frame. `fit` is `fill`
 (cropped to 16:9) or `whole` (all of the picture on a soft blurred border); the uploaded picture is
@@ -71,6 +72,7 @@ A wrong key costs a one-second delay. There can be at most 20 keys.
   `POST /art/{id}/show`, `PUT /folder` and `PUT /rotation` switch the background to your paintings, and
   `DELETE /art/{id}` puts a painting in the trash.
 - **Do not loop on `show` or `refresh`.** Each one renders a page and uploads it to the TV.
+- **`artmode` interrupts what is being watched.** Call it only when the user asked for the switch.
 
 ## Cards
 

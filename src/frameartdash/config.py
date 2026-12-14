@@ -210,6 +210,15 @@ FIELDS: tuple[Field, ...] = (
     # Schedule
     Field("INTERVAL_MIN", "Interval (min)", "Schedule", "10", kind="number"),
     Field(
+        "MIN_UPLOAD_MIN",
+        "Minimum between uploads (min)",
+        "Schedule",
+        "0",
+        kind="number",
+        help="A change that comes sooner waits, then goes up with the latest values. 0 = no minimum. "
+        "Pushing to the Frame by hand does not wait.",
+    ),
+    Field(
         "ACTIVE_HOURS",
         "Active hours",
         "Schedule",
@@ -222,7 +231,8 @@ FIELDS: tuple[Field, ...] = (
         "Schedule",
         "4",
         kind="number",
-        help="Minimum image change (0–256) that triggers an upload. 0 uploads every cycle.",
+        help="Cards upload when anything they show changes. For a dashboard this is the smallest "
+        "picture change (0–256) that counts. 0 uploads every cycle.",
     ),
     Field("RETRIES", "Retries", "Schedule", "3", kind="number", advanced=True),
     Field("DEBUG_IMAGES", "Keep debug images", "Schedule", "false", kind="bool", advanced=True),
@@ -385,6 +395,7 @@ class Settings:
 
     # Schedule / diff
     interval_min: int = 10
+    min_upload_min: int = 0
     active_hours: tuple[time, time] | None = None
     diff_threshold: int = 4
     retries: int = 3
@@ -574,6 +585,7 @@ class Settings:
             upload_timeout=_int(env, "UPLOAD_TIMEOUT", minimum=5),
             cleanup_unmanaged=_bool(env, "CLEANUP_UNMANAGED"),
             interval_min=_int(env, "INTERVAL_MIN", minimum=1),
+            min_upload_min=_int(env, "MIN_UPLOAD_MIN", minimum=0),
             active_hours=parse_active_hours(_str(env, "ACTIVE_HOURS")),
             diff_threshold=_int(env, "DIFF_THRESHOLD", minimum=0),
             retries=_int(env, "RETRIES", minimum=1),

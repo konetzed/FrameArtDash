@@ -9,6 +9,14 @@ rest_command:
       # API key from the FrameArtDash web UI
       Authorization: "Bearer <api key>"
 
+  # Switch a TV that is on (watching TV or an app) to Art Mode with a fresh picture.
+  frameartdash_artmode:
+    url: http://192.168.1.20:8080/artmode
+    method: POST
+    timeout: 120
+    headers:
+      Authorization: "Bearer <api key>"
+
 # Example automation
 # automation:
 #   - alias: Refresh Frame dashboard on presence

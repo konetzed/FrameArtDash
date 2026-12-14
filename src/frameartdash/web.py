@@ -42,7 +42,7 @@ from frameartdash.webcommon import (
 
 log = logging.getLogger(__name__)
 
-PUBLIC = {"/login", "/healthz", "/refresh", "/favicon.svg"}
+PUBLIC = {"/login", "/healthz", "/refresh", "/artmode", "/favicon.svg"}
 STATIC_TYPES = {
     ".woff2": "font/woff2",
     ".json": "application/json",
@@ -247,6 +247,26 @@ async def refresh_api(request: web.Request) -> web.Response:
         return _json_error("a cycle is already running", 409)
     _spawn(service.run_cycle(force=True))
     return web.json_response({"status": "accepted"}, status=202)
+
+
+ART_MODE_CODES = {
+    "art": 200,
+    "tv_off": 409,
+    "busy": 409,
+    "test_mode": 409,
+    "not_configured": 400,
+    "error": 502,
+    "unreachable": 503,
+    "not_confirmed": 504,
+}
+
+
+async def artmode_api(request: web.Request) -> web.Response:
+    service = request.app[SERVICE]
+    result = await service.art_mode()
+    if "error" in result:
+        result["error"] = _for_key(result["error"], service.settings)
+    return web.json_response(result, status=ART_MODE_CODES[result["status"]])
 
 
 async def preview(request: web.Request) -> web.Response:
@@ -565,15 +585,26 @@ async def healthz(request: web.Request) -> web.Response:
     return web.json_response(body, status=200 if alive else 503)
 
 
-async def refresh_with_key(request: web.Request) -> web.Response:
-    """For Home Assistant: ``POST /refresh`` with ``Authorization: Bearer <api key>``."""
+def _has_api_key(request: web.Request) -> bool:
     header = request.headers.get("Authorization", "")
     key = (
         header.removeprefix("Bearer ").strip() or request.headers.get("X-Api-Key") or request.query.get("key")
     )
-    if not request.app[AUTH].check_api_key(key):
+    return request.app[AUTH].check_api_key(key)
+
+
+async def refresh_with_key(request: web.Request) -> web.Response:
+    """For Home Assistant: ``POST /refresh`` with ``Authorization: Bearer <api key>``."""
+    if not _has_api_key(request):
         return _json_error("invalid API key", 401)
     return await refresh_api(request)
+
+
+async def artmode_with_key(request: web.Request) -> web.Response:
+    """For Home Assistant: ``POST /artmode``, with the same key as ``/refresh``."""
+    if not _has_api_key(request):
+        return _json_error("invalid API key", 401)
+    return await artmode_api(request)
 
 
 # -- app ----------------------------------------------------------------------
@@ -600,6 +631,7 @@ def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool
     r.add_post("/logout", logout)
     r.add_get("/healthz", healthz)
     r.add_post("/refresh", refresh_with_key)
+    r.add_post("/artmode", artmode_with_key)
     r.add_get("/api/status", status)
     r.add_get("/api/logs", logs)
     r.add_get("/api/settings", get_settings)
@@ -634,6 +666,7 @@ def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool
             "cards_schema": cards_schema,
             "ha_entities": ha_entities,
             "refresh": refresh_api,
+            "artmode": artmode_api,
         },
     )
 

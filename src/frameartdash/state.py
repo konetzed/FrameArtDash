@@ -18,6 +18,7 @@ class State:
     managed_ids: list[str] = field(default_factory=list)
     last_hash: str | None = None
     last_upload: str | None = None
+    last_page: str | None = None  # fingerprint of the uploaded card page
 
     def add(self, content_id: str) -> None:
         if content_id not in self.managed_ids:
@@ -48,6 +49,7 @@ class StateStore:
             managed_ids=list(raw.get("managed_ids", [])),
             last_hash=raw.get("last_hash"),
             last_upload=raw.get("last_upload"),
+            last_page=raw.get("last_page"),
         )
 
     def save(self, state: State) -> None:
