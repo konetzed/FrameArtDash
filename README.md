@@ -279,6 +279,7 @@ The image's entrypoint is `fad`, and `run` is the default command. The other com
 ## Troubleshooting
 
 - **Cycle skipped: TV is off/standby.** The TV must be on (Art Mode or TV). Check network standby, and that the container can reach the TV (**Check TV** in the UI).
+- **“The TV is on but did not let this app in.”** The TV may be waiting for you to press Allow, or no longer accepts the saved token. A scheduled push waits only a few seconds, so use **Start pairing** with *Request a new token*, which waits a minute.
 - **`ms.channel.timeOut` / no Allow prompt.** Turn the TV on and start pairing again with *Request a new token*.
 - **Login page in the image.** The Home Assistant token is invalid, or *Home Assistant URL* doesn't match the origin of the dashboard URL.
 - **Header still visible.** The HA frontend layout changes from time to time. Use *Extra CSS*, or kiosk-mode with `?kiosk`.

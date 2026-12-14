@@ -8,7 +8,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from samsungframetv.async_art import SamsungTVAsyncArt
-from samsungframetv.exceptions import ConnectionFailure, UnauthorizedError
+from samsungframetv.exceptions import ChannelTimeoutError, ConnectionFailure, UnauthorizedError
 
 from frameartdash.config import Settings
 
@@ -48,6 +48,32 @@ class FrameUnreachable(FrameError):
     """The TV did not answer, typically because it is switched off."""
 
 
+class FrameNotAllowed(FrameUnreachable):
+    """The TV is on but did not let the app in, typically because it waits for Allow."""
+
+
+# Seconds the TV has to answer when a connection is opened.
+OPEN_TIMEOUT = 10
+
+NOT_LET_IN = (
+    "The TV is on but did not let this app in. It may be waiting for you to press Allow. If this keeps "
+    "happening, open the TV tab under Settings, tick “Request a new token”, press “Start pairing” and "
+    "then press Allow on the TV."
+)
+REFUSED = (
+    "The TV refused this app. Allow FrameArtDash in the TV's device connection settings, or remove it "
+    "there and use “Start pairing” on the TV tab."
+)
+
+
+def _not_let_in(error: Exception) -> bool:
+    """True when the TV took the connection but would not open the channel."""
+    if isinstance(error, ChannelTimeoutError):
+        return True
+    # The library has no class of its own for a TV that stays silent; test_frame pins the wording.
+    return isinstance(error, ConnectionFailure) and "did not answer within" in str(error)
+
+
 class Frame:
     def __init__(self, settings: Settings) -> None:
         if not settings.frame_host:
@@ -63,10 +89,19 @@ class Frame:
             host=self.settings.frame_host,
             port=self.settings.frame_port,
             token_file=str(self.settings.token_file),
-            timeout=10,
+            timeout=OPEN_TIMEOUT,
             name="FrameArtDash",
         )
         await self._tv.start_listening()
+
+    async def is_on(self) -> bool:
+        """Asks the TV's status page, which needs no permission. False if that does not answer."""
+        try:
+            info = await asyncio.wait_for(self.tv._get_device_info(), 5)
+        except Exception as e:  # noqa: BLE001 - "cannot tell" is an answer here
+            log.debug("Could not ask the TV whether it is on: %s", e)
+            return False
+        return bool(info) and info.get("device", {}).get("PowerState", "on") == "on"
 
     async def close(self) -> None:
         if self._tv is not None:
@@ -207,9 +242,11 @@ async def connect(settings: Settings):
     try:
         try:
             await frame.open()
-        except UnauthorizedError:
-            raise
+        except UnauthorizedError as e:
+            raise FrameError(REFUSED) from e
         except (OSError, TimeoutError, ConnectionFailure) as e:
+            if _not_let_in(e) and await frame.is_on():
+                raise FrameNotAllowed(NOT_LET_IN) from e
             raise FrameUnreachable(f"{settings.frame_host} not reachable ({e})") from e
         yield frame
     finally:

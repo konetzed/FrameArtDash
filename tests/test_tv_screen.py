@@ -162,3 +162,19 @@ async def test_web_routes_need_a_sign_in_and_take_only_offered_changes(client): 
         [],
     ):
         assert (await client.put("/api/tv/screen", json=bad)).status == 400, bad
+
+
+async def test_a_tv_waiting_for_allow_says_so_in_the_box_and_in_the_last_run(tmp_path):
+    env = {"DATA_DIR": str(tmp_path), "FRAME_HOST": "192.0.2.10", "TARGET_URL": "http://example.test/"}
+    store = SettingsStore(env)
+
+    @asynccontextmanager
+    async def factory(settings):
+        raise frame_mod.FrameNotAllowed(frame_mod.NOT_LET_IN)
+        yield
+
+    service = Service(store.load(), frame_factory=factory)
+    service.preview_pending = False
+    assert await service.tv_screen() == {"status": "not_allowed", "error": frame_mod.NOT_LET_IN}
+    result = await service.run_cycle(force=True)
+    assert (result.status, result.reason) == ("skipped", frame_mod.NOT_LET_IN)

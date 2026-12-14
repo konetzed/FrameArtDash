@@ -206,8 +206,8 @@ class Service:
     async def tv_screen(self, change: tuple[str, Any] | None = None) -> dict:
         """The TV's Art Mode settings, after making ``change`` (name, value) if one is given.
 
-        Returns ``status``: ok (with ``screen``), tv_off, unreachable, test_mode, not_configured
-        or error.
+        Returns ``status``: ok (with ``screen``), tv_off, unreachable, not_allowed, test_mode,
+        not_configured or error.
         """
         s = self.settings
         if s.dry_run:
@@ -225,6 +225,8 @@ class Service:
                             await frame.set_screen(*change)
                             log.info("TV setting %s set to %s", *change)
                         return {"status": "ok", "screen": await frame.screen()}
+            except frame_mod.FrameNotAllowed as e:
+                return {"status": "not_allowed", "error": str(e)}
             except frame_mod.FrameUnreachable as e:
                 return {"status": "unreachable", "error": str(e)}
             except TimeoutError:

@@ -287,6 +287,8 @@ async def tv_info(request: web.Request) -> web.Response:
                 if info["power"] in frame_mod.POWER_ON_STATES:
                     info["current"] = await frame.current()
                     info["my_photos"] = len(await frame.my_photos())
+    except frame_mod.FrameNotAllowed as e:
+        return web.json_response({"power": "on", "error": str(e)})
     except frame_mod.FrameUnreachable as e:
         return web.json_response({"power": "unreachable", "error": str(e)})
     except Exception as e:  # noqa: BLE001 - shown in the UI

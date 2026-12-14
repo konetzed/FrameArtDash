@@ -367,7 +367,7 @@ async function loadStatus() {
 
   const p = status.pairing;
   if ($("pairMsg")) {
-    $("pairMsg").textContent = p.message || (status.paired ? "Paired – token stored." : "Not paired yet.");
+    $("pairMsg").textContent = p.message || (status.paired ? "A token is saved." : "Not paired yet.");
     $("pairMsg").className = "msg " + (p.state === "error" ? "bad" : (p.state === "paired" || (status.paired && p.state === "idle")) ? "ok" : "");
     $("pairBtn").disabled = p.state === "waiting";
   }
