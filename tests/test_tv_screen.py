@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 from contextlib import asynccontextmanager
 
 import pytest
 from test_web import client, login  # noqa: F401 - client is a fixture
 
-from frameartdash import frame as frame_mod
+from frameartdash import frame as frame_mod, service as service_mod
 from frameartdash.config import SettingsStore
 from frameartdash.service import Service
 from frameartdash.web import KEYS
@@ -178,3 +179,35 @@ async def test_a_tv_waiting_for_allow_says_so_in_the_box_and_in_the_last_run(tmp
     assert await service.tv_screen() == {"status": "not_allowed", "error": frame_mod.NOT_LET_IN}
     result = await service.run_cycle(force=True)
     assert (result.status, result.reason) == ("skipped", frame_mod.NOT_LET_IN)
+
+
+async def test_reading_the_tv_waits_for_an_upload(tmp_path, monkeypatch):
+    service = _service(tmp_path, FakeTV())
+    async with service.tv_lock:  # as while a picture is uploading
+        read = asyncio.create_task(service.tv_screen())
+        await asyncio.sleep(0.05)
+        assert not read.done()
+    assert (await read)["status"] == "ok"
+
+    monkeypatch.setattr(service_mod, "TV_TURN_S", 0.05)
+    async with service.tv_lock:
+        assert (await service.tv_screen())["status"] == "busy"
+
+
+@pytest.mark.parametrize(("name", "value"), [("artmode", "off"), ("slideshow", True), ("brightness", "3")])
+async def test_the_tv_module_itself_refuses_what_is_not_offered(name, value):
+    frame = frame_mod.Frame.__new__(frame_mod.Frame)  # not connected: the check comes first
+    with pytest.raises(ValueError):
+        await frame.set_screen(name, value)
+
+
+async def test_an_unpaired_tv_is_named_on_the_page_and_left_alone(client):  # noqa: F811
+    """With the real TV module and an address no TV has: nothing may be connected to."""
+    await login(client)
+    client.service.settings = client.store.update({"FRAME_HOST": "192.0.2.10"})
+    client.service.frame_factory = frame_mod.connect
+    for path, key in (("/api/tv", "power"), ("/api/tv/screen", "status")):
+        body = await (await client.get(path)).json()
+        assert body[key] in ("not paired", "not_paired") and "Start pairing" in body["error"]
+    resp = await client.post("/artmode", headers={"Authorization": f"Bearer {client.auth.api_key}"})
+    assert (resp.status, (await resp.json())["status"]) == (409, "not_paired")

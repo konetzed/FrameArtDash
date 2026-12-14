@@ -204,6 +204,18 @@ def test_an_unreadable_art_json_is_kept_when_something_is_saved(tmp_path):
     assert json.loads(meta_file.read_text())["paintings"][name] == {"in_rotation": False}
 
 
+def test_trashed_paintings_survive_an_unreadable_art_json(tmp_path):
+    library = Backgrounds(tmp_path)
+    binned = library.add("a.jpg", _picture(), title="Binned")
+    other = library.add("b.jpg", _picture())
+    library.delete(binned)
+    (tmp_path / "art.json").write_text("{")
+
+    library.update(other, in_rotation=False)  # the first save starts a new record
+    assert [item["id"] for item in library.trash()] == [binned]
+    assert library.restore(binned) == binned
+
+
 def test_capture_size_is_limited_as_a_whole(tmp_path):
     store = SettingsStore({"DATA_DIR": str(tmp_path)})
     store.update({"DEVICE_SCALE": "2"})

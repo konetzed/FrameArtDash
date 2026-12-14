@@ -25,7 +25,7 @@ from frameartdash.cards.store import LayoutError, LayoutStore
 from frameartdash.config import FIELDS, GROUPS, SECRET_KEYS, ConfigError, SettingsStore
 from frameartdash.ha import HAClient, HAError
 from frameartdash.keys import KeyRejected, KeyStore
-from frameartdash.service import Service
+from frameartdash.service import Service, TVBusy
 from frameartdash.webcommon import (
     API_KEY,
     AUTH,
@@ -254,9 +254,11 @@ ART_MODE_CODES = {
     "tv_off": 409,
     "busy": 409,
     "test_mode": 409,
+    "not_paired": 409,
     "not_configured": 400,
     "error": 502,
     "unreachable": 503,
+    "not_allowed": 503,
     "not_confirmed": 504,
 }
 
@@ -281,12 +283,16 @@ async def tv_info(request: web.Request) -> web.Response:
     if not settings.frame_host:
         return _json_error("no TV IP address configured")
     try:
-        async with asyncio.timeout(25):
+        async with request.app[SERVICE].tv_turn(), asyncio.timeout(25):
             async with frame_mod.connect(settings) as frame:
                 info = {"power": await frame.power_state()}
                 if info["power"] in frame_mod.POWER_ON_STATES:
                     info["current"] = await frame.current()
                     info["my_photos"] = len(await frame.my_photos())
+    except TVBusy as e:
+        return web.json_response({"power": "busy", "error": str(e)})
+    except frame_mod.FrameNotPaired as e:
+        return web.json_response({"power": "not paired", "error": str(e)})
     except frame_mod.FrameNotAllowed as e:
         return web.json_response({"power": "on", "error": str(e)})
     except frame_mod.FrameUnreachable as e:

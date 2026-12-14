@@ -11,7 +11,7 @@ from functools import cache
 from html import escape
 from importlib import resources
 
-from frameartdash.cards.data import CardData, history_hours, person_ids, visible
+from frameartdash.cards.data import CardData, history_hours, person_ids, visible, window_end
 from frameartdash.cards.i18n import BINARY, WEATHER_ICONS
 
 CANVAS = (1920, 1080)
@@ -262,7 +262,7 @@ def _series_path(
 
 def _window(points, start: datetime, end: datetime, current: float | None):
     """Clip to the window and extend the line to both edges."""
-    inside = [(t, v) for t, v in points if t >= start]
+    inside = [(t, v) for t, v in points if start <= t <= end]
     before = [(t, v) for t, v in points if t < start]
     if before:
         inside.insert(0, (start, before[-1][1]))
@@ -373,7 +373,7 @@ def card_text(card, o, data: CardData) -> str:
 
 def _sparkline(eid: str, o, data: CardData) -> str:
     hours = history_hours(o)
-    end = data.now
+    end = window_end(data.now, hours)
     start = end - timedelta(hours=hours)
     current = to_float((data.state(eid) or {}).get("state"))
     pts = _window(data.history.get(eid, []), start, end, current)
@@ -488,7 +488,7 @@ def card_gauge(card, o, data: CardData) -> str:
 
 def card_graph(card, o, data: CardData) -> str:
     hours = history_hours(o)
-    end = data.now
+    end = window_end(data.now, hours)
     start = end - timedelta(hours=hours)
     series, legend = [], []
     for i, eid in enumerate(o.get("entities") or []):
@@ -761,7 +761,9 @@ def card_sun(card, o, data: CardData) -> str:
     sunset = setting
     arc = ""
     if o.get("show_arc", True) and sunrise and sunset and sunset > sunrise:
-        frac = (now - sunrise).total_seconds() / (sunset - sunrise).total_seconds()
+        # The sun moves in ten-minute steps, so the page is not new at every check.
+        moved = now - timedelta(seconds=now.timestamp() % 600)
+        frac = (moved - sunrise).total_seconds() / (sunset - sunrise).total_seconds()
         frac = max(0.0, min(1.0, frac)) if up else (0.0 if now < sunrise else 1.0)
         angle = math.pi * (1 - frac)
         x, y = 50 + 42 * math.cos(angle), 46 - 38 * math.sin(angle)

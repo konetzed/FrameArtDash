@@ -197,6 +197,17 @@ def test_a_jpeg_that_needs_no_change_keeps_its_picture_data(tmp_path, options):
         assert img.info.get("icc_profile") == options.get("icc_profile")
 
 
+def test_a_segment_that_is_neither_picture_nor_metadata_is_not_kept(tmp_path):
+    """Only known segments are copied; a file with anything else is saved anew."""
+    payload = b"SomethingHidden"
+    data = _camera_jpeg()
+    at = data.index(b"\xff\xda")
+    segment = b"\xff\xdc" + (len(payload) + 2).to_bytes(2, "big") + payload
+    library = Backgrounds(tmp_path)
+    path = library.path(library.add("a.jpg", data[:at] + segment + data[at:]))
+    assert payload not in path.read_bytes()
+
+
 def test_a_jfif_thumbnail_is_not_kept(tmp_path):
     library = Backgrounds(tmp_path)
     plain = _scene()

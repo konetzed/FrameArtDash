@@ -251,7 +251,7 @@ Call `rest_command.frameartdash_refresh` when someone enters the room. A refresh
 |---|---|---|
 | `GET /` | password | Web UI |
 | `POST /refresh` | API key | Start a cycle now (`202 Accepted`, or `409` if one is already running). Send the key as `Authorization: Bearer <key>`. |
-| `POST /artmode` | API key | Switch a TV that is on (watching TV or an app) to Art Mode with a fresh picture. It draws and uploads first, so allow up to two minutes. `200` when the TV is in Art Mode (`changed` is `false` if it already was), `409` if the TV is off or in standby (or a switch is already running), `503` if it cannot be reached, `504` if it did not confirm. It never turns Art Mode off or wakes a TV. |
+| `POST /artmode` | API key | Switch a TV that is on (watching TV or an app) to Art Mode with a fresh picture. It draws and uploads first, and switches anyway if that takes long (`cycle` is then `started`), so allow up to two minutes. `200` when the TV is in Art Mode (`changed` is `false` if it already was), `400` with no TV address, `409` if the TV is off or in standby, not paired, a switch is already running or test mode is on, `502` on another error, `503` if it cannot be reached or is waiting for Allow, `504` if it did not confirm. `status` in the answer says which. It never turns Art Mode off or wakes a TV. |
 | `GET /healthz` | none | `200` while the scheduler runs |
 | `/api/v1/*` | API key or password | For agents and apps, see [docs/API.md](docs/API.md) |
 | `/api/*` | password | JSON API used by the web UI |

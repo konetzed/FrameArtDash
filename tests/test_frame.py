@@ -73,3 +73,16 @@ async def test_says_why_the_tv_did_not_let_the_app_in(tmp_path, monkeypatch, rep
             async with frame_mod.connect(settings):
                 pass
     assert type(caught.value) is error
+
+
+async def test_a_tv_without_a_token_is_not_contacted(tmp_path, monkeypatch):
+    """Connecting without one puts the Allow question on the TV, which only pairing should do."""
+
+    async def never(self):
+        raise AssertionError("connected")
+
+    monkeypatch.setattr(frame_mod.Frame, "open", never)
+    settings = SettingsStore({"DATA_DIR": str(tmp_path), "FRAME_HOST": "192.0.2.10"}).load()
+    with pytest.raises(frame_mod.FrameNotPaired, match="Start pairing"):
+        async with frame_mod.connect(settings):
+            pass

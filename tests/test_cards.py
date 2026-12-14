@@ -1,12 +1,13 @@
 import re
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
+from urllib.parse import unquote
 
 import pytest
 from aiohttp.test_utils import TestServer
 from fake_ha import DEMO_LAYOUT, NOW, FakeHA
 from fake_ha_server import TOKEN, build as build_fake_ha
 
-from frameartdash.cards.data import collect, visible
+from frameartdash.cards.data import collect, visible, window_end
 from frameartdash.cards.html import RENDERERS, build_page
 from frameartdash.cards.i18n import Locale
 from frameartdash.cards.schema import CARD_TYPES, TYPES
@@ -321,3 +322,50 @@ def test_weather_card_air_quality_is_its_own_line():
     assert "AQI 30" in hidden and "73 %" not in hidden
     assert "AQI" not in _weather_html({})
     assert "AQI –" in _weather_html({"aqi_entity": "sensor.gone"})
+
+
+async def test_only_the_clock_makes_an_unchanged_page_new():
+    """A card page is compared with the last one, so time alone must not change it."""
+
+    class Real(FakeHA):
+        async def history(self, entity_ids, hours, end=None):
+            # Home Assistant stamps the first point with the start it was asked for.
+            start = end - timedelta(hours=hours)
+            return {eid: [(start, 10.0), (NOW - timedelta(hours=2), 12.0)] for eid in entity_ids}
+
+    layout = normalize(DEMO_LAYOUT)
+    changed, kinds = set(), set()
+    async with Real() as ha:
+        for card in layout["cards"]:
+            one = {**layout, "cards": [card]}
+            pages = []
+            for minutes in (1, 3):  # 14:17 and 14:19, within one step
+                data = await collect(ha, one, "Europe/Berlin", "de", now=NOW + timedelta(minutes=minutes))
+                pages.append(build_page(one, data, "x", False))
+            kinds.add(card["type"])
+            if pages[0] != pages[1]:
+                changed.add(card["type"])
+    assert {"graph", "value", "sun"} <= kinds
+    assert changed == {"clock"}
+
+
+def test_graphs_end_on_a_step_their_width_cannot_show():
+    at = datetime(2026, 1, 1, 12, 14, 59, tzinfo=UTC)
+    assert window_end(at, 1) == at.replace(second=0)
+    assert window_end(at, 24) == at.replace(minute=0, second=0)
+    assert window_end(at, 168) == at.replace(minute=0, second=0)
+
+
+async def test_history_asks_up_to_now():
+    """Without an end time Home Assistant returns one day, however long the graph is."""
+    asked = {}
+
+    class Client(HAClient):
+        async def _get(self, path, **params):
+            asked.update(params, path=path)
+            return []
+
+    end = datetime.now(UTC) - timedelta(minutes=10)
+    await Client("http://ha", "t").history(["sensor.a"], 72, end)
+    assert datetime.fromisoformat(unquote(asked["path"].rsplit("/", 1)[1])) == end - timedelta(hours=72)
+    assert datetime.fromisoformat(asked["end_time"]) > end

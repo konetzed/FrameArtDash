@@ -47,7 +47,7 @@ The server speaks plain HTTP. Away from your own network, use a VPN or a reverse
 | `GET /entities` | agent | Every Home Assistant entity with its current state, cached for 30 s (`?fresh=1`) |
 | `POST /preview` | agent | Render and return a JPEG; saves and uploads nothing (`?width=` 320 to 3840, default 1920) |
 | `POST /refresh` | agent | Run a cycle now (`202`, or `409` if one is running) |
-| `POST /artmode` | agent | Switch a TV that is on to Art Mode with a fresh picture; answers when done, so allow up to two minutes. `200`, `409` (off, standby or busy), `503` unreachable, `504` not confirmed |
+| `POST /artmode` | agent | Switch a TV that is on to Art Mode with a fresh picture; allow up to two minutes (`cycle` is `started` if the picture is still on its way). `200`, `400` (no TV address), `409` (off, standby, not paired, busy or test mode), `502` (other error), `503` (unreachable or waiting for Allow), `504` (not confirmed); `status` says which |
 
 A painting is in one folder or none. Rotation stays in the folder on the Frame. `fit` is `fill`
 (cropped to 16:9) or `whole` (all of the picture on a soft blurred border); the uploaded picture is

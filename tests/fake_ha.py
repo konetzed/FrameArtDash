@@ -140,7 +140,7 @@ class FakeHA:
         self.calls.append("states")
         return {s["entity_id"]: s for s in STATES}
 
-    async def history(self, entity_ids, hours):
+    async def history(self, entity_ids, hours, end=None):
         self.calls.append("history")
         out = {}
         for n, eid in enumerate(entity_ids):

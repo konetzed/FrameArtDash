@@ -52,6 +52,17 @@ class FrameNotAllowed(FrameUnreachable):
     """The TV is on but did not let the app in, typically because it waits for Allow."""
 
 
+class FrameNotPaired(FrameUnreachable):
+    """There is no token for the TV yet, so it was not contacted."""
+
+
+# The TV's encrypted port, which needs a token. Connecting without one asks for Allow on the TV.
+SECURE_PORT = 8002
+NOT_PAIRED = (
+    "Not paired with the TV yet. Turn the TV on, open the TV tab under Settings, press “Start pairing” "
+    "and then press Allow on the TV."
+)
+
 # Seconds the TV has to answer when a connection is opened.
 OPEN_TIMEOUT = 10
 
@@ -184,7 +195,8 @@ class Frame:
         return out
 
     async def set_screen(self, name: str, value) -> None:
-        """Change one TV setting; ``name`` and ``value`` are as ``check_screen_value`` allows."""
+        """Change one TV setting, of those ``check_screen_value`` allows."""
+        check_screen_value(name, value)  # here too: the name picks the request that is sent
         if name == "slideshow":
             await self.tv.set_slideshow_status(0)
         elif name == "picture_mode":
@@ -239,6 +251,8 @@ def _screen_settings(items) -> dict:
 @asynccontextmanager
 async def connect(settings: Settings):
     frame = Frame(settings)
+    if settings.frame_port == SECURE_PORT and not settings.token_file.exists():
+        raise FrameNotPaired(NOT_PAIRED)  # only "Start pairing" may put that question on the TV
     try:
         try:
             await frame.open()

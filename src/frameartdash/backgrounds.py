@@ -182,11 +182,14 @@ def open_picture(data: bytes) -> Image.Image:
 # A marker inside compressed picture data: not a stuffed 0xFF, a restart or a fill byte.
 _NEXT_MARKER = re.compile(rb"\xff[^\x00\xd0-\xd7\xff]")
 # The kinds of JPEG every browser draws: baseline, extended and progressive.
-_DRAWABLE, _OTHER_FRAMES = (0xC0, 0xC1, 0xC2), (0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF)
+_DRAWABLE = (0xC0, 0xC1, 0xC2)
+# The only segments kept as they are: those, their tables, the scans and the restart interval.
+_PICTURE_SEGMENTS = (*_DRAWABLE, 0xC4, 0xDA, 0xDB, 0xDD)
 
 
 def _without_extras(data: bytes) -> bytes | None:
-    """The same JPEG picture data without metadata, or None if the file cannot be taken apart.
+    """The same JPEG picture data without metadata, or None if the file cannot be taken apart or
+    holds something that is neither picture nor metadata.
 
     Camera and location details, comments and embedded thumbnails go, and so does whatever
     follows the picture, such as a second frame or a motion clip.
@@ -202,14 +205,15 @@ def _without_extras(data: bytes) -> bytes | None:
             at += 1
             continue
         end = at + 2 + int.from_bytes(data[at + 2 : at + 4], "big")
-        if end < at + 4 or end > len(data) or marker in _OTHER_FRAMES:
+        metadata = 0xE0 <= marker <= 0xEF or marker == 0xFE  # application data and comments
+        if end < at + 4 or end > len(data) or not (metadata or marker in _PICTURE_SEGMENTS):
             return None
         drawable = drawable or marker in _DRAWABLE
         body = data[at + 4 : end]
         if marker == 0xE0 and body.startswith(b"JFIF\x00") and len(body) >= 12:
             out += b"\xff\xe0\x00\x10" + body[:12] + b"\x00\x00"  # without its thumbnail
         elif (
-            not (0xE0 <= marker <= 0xEF or marker == 0xFE)
+            not metadata
             or (marker == 0xE2 and body.startswith(b"ICC_PROFILE\x00"))
             or (marker == 0xEE and body.startswith(b"Adobe"))  # says how the colors are stored
         ):
@@ -392,6 +396,7 @@ class Backgrounds:
         self.dir.mkdir(parents=True, exist_ok=True)
         if meta.pop("unreadable", False):
             self._set_aside()
+            self._adopt_trash(meta)
         atomic_write(self.dir / META_FILE, json.dumps(meta, indent=2, ensure_ascii=False))
 
     def _set_aside(self) -> None:
@@ -404,6 +409,13 @@ class Backgrounds:
         except FileNotFoundError:
             return
         log.error("%s could not be read. It was kept as %s and a new one started.", META_FILE, kept)
+
+    def _adopt_trash(self, meta: dict) -> None:
+        """Give trashed files a new record, so they can be restored and expire as usual."""
+        deleted = datetime.now().astimezone().isoformat(timespec="seconds")
+        for path in (self.dir / "trash").glob("*.jpg"):
+            if _is_painting_name(path.name):
+                meta["trash"].setdefault(path.name, {"deleted": deleted})
 
     def _remember(self, facts: dict[str, dict]) -> None:
         """Keep what was just read from painting files, so it is not read again."""
