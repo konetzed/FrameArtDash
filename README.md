@@ -218,6 +218,8 @@ The **TV** tab also shows the TV's own Art Mode settings under **TV screen**: br
 | `RETRIES` | `3` | Attempts for render, upload and select, with exponential backoff |
 | `DEBUG_IMAGES` | `false` | Keep the last screenshot and composed image in `/data/debug/` |
 
+Graphs, sparklines and the sun card move with time, so a card page with one of them is uploaded again at most checks even when no reading has changed. A graph longer than a day is redrawn less often. `MIN_UPLOAD_MIN` limits how often this happens.
+
 Saving settings in the UI triggers a new cycle right away. That cycle skips the change check once, so a new look reaches the TV immediately. If the TV is off or unreachable, it still renders a preview, which the UI shows under **Preview**.
 
 ## Home Assistant setup
@@ -251,7 +253,7 @@ Call `rest_command.frameartdash_refresh` when someone enters the room. A refresh
 |---|---|---|
 | `GET /` | password | Web UI |
 | `POST /refresh` | API key | Start a cycle now (`202 Accepted`, or `409` if one is already running). Send the key as `Authorization: Bearer <key>`. |
-| `POST /artmode` | API key | Switch a TV that is on (watching TV or an app) to Art Mode with a fresh picture. It draws and uploads first, and switches anyway if that takes long (`cycle` is then `started`), so allow up to two minutes. `200` when the TV is in Art Mode (`changed` is `false` if it already was), `400` with no TV address, `409` if the TV is off or in standby, not paired, a switch is already running or test mode is on, `502` on another error, `503` if it cannot be reached or is waiting for Allow, `504` if it did not confirm. `status` in the answer says which. It never turns Art Mode off or wakes a TV. |
+| `POST /artmode` | API key | Switch a TV that is on (watching TV or an app) to Art Mode with a fresh picture. It draws and uploads first, and switches anyway if that takes long (`cycle` is then `started`), so allow up to two minutes. `200` when the TV is in Art Mode (`changed` is `false` if it already was), `400` with no TV address, `409` if the TV is off or in standby, not paired, the app is busy with it, a switch is already running or test mode is on, `502` on another error, `503` if it cannot be reached or is waiting for Allow, `504` if it did not confirm. `status` in the answer says which. It never turns Art Mode off or wakes a TV. |
 | `GET /healthz` | none | `200` while the scheduler runs |
 | `/api/v1/*` | API key or password | For agents and apps, see [docs/API.md](docs/API.md) |
 | `/api/*` | password | JSON API used by the web UI |

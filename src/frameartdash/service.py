@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import logging
 import math
@@ -40,10 +41,13 @@ def page_fingerprint(html: str, timezone_id: str | None) -> str:
 
 FrameFactory = Callable[[Settings], Any]  # returns an async context manager yielding a Frame
 
-# art_mode(): how long one TV session may take, how long the switch waits for a fresh picture, how
-# long the TV has to confirm Art Mode, and the pause before asking again.
-ART_SESSION_S = 45.0
-ART_CYCLE_WAIT_S = 45.0
+# art_mode() answers a caller that gives up after two minutes, so these four stay below 120 together:
+# the wait for another use of the TV to end, asking it what it is doing, waiting for a fresh picture,
+# and the switch itself. Then: how long the TV has to confirm Art Mode, and the pause between asking.
+ART_TURN_S = 25.0
+ART_ASK_S = 20.0
+ART_CYCLE_WAIT_S = 35.0
+ART_SWITCH_S = 30.0
 ART_CONFIRM_S = 20.0
 ART_RETRY_S = 2.0
 # tv_screen(): how long one change and read of the TV's settings may take.
@@ -102,7 +106,7 @@ class Service:
         self.history = History(settings.data_dir / "history")
         self.lock = asyncio.Lock()
         self._art_lock = asyncio.Lock()
-        self.tv_lock = asyncio.Lock()  # one upload or settings read at a time
+        self.tv_lock = asyncio.Lock()  # one connection to the TV at a time
         self.last_result: CycleResult | None = None
         self.last_success: str | None = None
         self.last_jpeg: bytes | None = None
@@ -173,6 +177,8 @@ class Service:
                 return {"status": "not_allowed", "error": str(e)}
             except frame_mod.FrameUnreachable as e:
                 return {"status": "unreachable", "error": str(e)}
+            except TVBusy as e:
+                return {"status": "busy", "error": str(e)}
             except TimeoutError:
                 return {"status": "not_confirmed", "error": "the TV did not answer in time"}
             except Exception as e:
@@ -180,12 +186,12 @@ class Service:
                 return {"status": "error", "error": str(e) or type(e).__name__}
 
     async def _enter_art_mode(self, s: Settings) -> dict:
-        try:
-            async with asyncio.timeout(ART_SESSION_S):
-                async with self.frame_factory(s) as frame:
+        async with self.tv_turn(ART_TURN_S):
+            try:
+                async with asyncio.timeout(ART_ASK_S), self.frame_factory(s) as frame:
                     power = await frame.power_state()
-        except TimeoutError:  # nothing has been asked of the TV yet
-            return {"status": "unreachable", "error": "the TV did not answer in time"}
+            except TimeoutError:  # nothing has been asked of the TV yet
+                return {"status": "unreachable", "error": "the TV did not answer in time"}
         if power not in frame_mod.POWER_ON_STATES:
             return {"status": "tv_off", "power_before": power}
         if power == "art":
@@ -195,24 +201,43 @@ class Service:
         # switch: the caller is waiting for an answer.
         fresh = self._background(self.run_cycle(force=True))
         await asyncio.wait({fresh}, timeout=ART_CYCLE_WAIT_S)
-        cycle = fresh.result().status if fresh.done() else "started"
+        done = fresh.done()
+        cycle = fresh.result().status if done else "started"
         log.info("Switching the TV to Art Mode (it was %s, cycle %s)", power, cycle)
-        async with asyncio.timeout(ART_SESSION_S):
-            async with self.frame_factory(s) as frame:
-                if not await self._confirm_art_mode(frame):
-                    return {"status": "not_confirmed", "power_before": power, "cycle": cycle}
-                # Some Frames keep showing the previous picture until the new one is selected again.
-                current = self.store.load().current_id
-                if current and cycle == "uploaded":
-                    try:
-                        await frame.select(current, show=True)
-                    except Exception as e:
-                        log.warning("Showing %s after the Art Mode switch failed: %s", current, e)
-        # Not shown yet: still on its way, or held back while an app was on (ONLY_IN_ARTMODE).
-        if cycle in ("started", "skipped"):
+        # A picture that is still on its way holds the TV. The switch goes ahead beside it.
+        lock = self.tv_lock if done or not self.tv_lock.locked() else contextlib.nullcontext()
+        async with asyncio.timeout(ART_SWITCH_S), lock, self.frame_factory(s) as frame:
+            if not await self._confirm_art_mode(frame):
+                return {"status": "not_confirmed", "power_before": power, "cycle": cycle}
+            # Some Frames keep showing the previous picture until the new one is selected again.
+            if cycle == "uploaded":
+                await self._show_current(frame)
+        if not done:
+            self._background(self._show_when_ready(s, fresh))
+        elif cycle == "skipped":  # held back while an app was on (ONLY_IN_ARTMODE)
             self._background(self.run_cycle(force=True))
             cycle = "started"
         return {"status": "art", "power_before": power, "changed": True, "cycle": cycle}
+
+    async def _show_current(self, frame) -> None:
+        """Put the uploaded picture on screen. A TV that does not is left as it is."""
+        if current := self.store.load().current_id:
+            try:
+                await frame.select(current, show=True)
+            except Exception as e:
+                log.warning("Showing %s after the Art Mode switch failed: %s", current, e)
+
+    async def _show_when_ready(self, s: Settings, fresh: asyncio.Task) -> None:
+        """Finish a switch that did not wait for its picture, without sending it a second time."""
+        status = (await fresh).status
+        if status == "skipped":  # held back while an app was on: now it can go
+            await self.run_cycle(force=True)
+        elif status == "uploaded":  # sent while the TV still showed something else
+            try:
+                async with self.tv_lock, asyncio.timeout(ART_SWITCH_S), self.frame_factory(s) as frame:
+                    await self._show_current(frame)
+            except Exception as e:
+                log.warning("Showing the new picture failed: %s", e)
 
     def _background(self, work) -> asyncio.Task:
         task = asyncio.create_task(work)
@@ -235,12 +260,12 @@ class Service:
     # -- the TV's own settings -----------------------------------------------
 
     @asynccontextmanager
-    async def tv_turn(self):
-        """Wait for a running upload, so the web page does not open a second connection to the TV."""
+    async def tv_turn(self, wait: float | None = None):
+        """Wait for a running upload, so that a second connection to the TV is not opened."""
         try:
-            await asyncio.wait_for(self.tv_lock.acquire(), TV_TURN_S)
+            await asyncio.wait_for(self.tv_lock.acquire(), TV_TURN_S if wait is None else wait)
         except TimeoutError:
-            raise TVBusy("The app is still sending a picture to the TV. Try again in a moment.") from None
+            raise TVBusy("The app is busy with the TV. Try again in a moment.") from None
         try:
             yield
         finally:

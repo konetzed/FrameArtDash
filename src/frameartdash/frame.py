@@ -248,10 +248,18 @@ def _screen_settings(items) -> dict:
     return out
 
 
+def paired(settings: Settings) -> bool:
+    """Whether a token is saved. An empty file, as a full disk can leave, is none."""
+    try:
+        return settings.token_file.stat().st_size > 0
+    except OSError:
+        return False
+
+
 @asynccontextmanager
 async def connect(settings: Settings):
     frame = Frame(settings)
-    if settings.frame_port == SECURE_PORT and not settings.token_file.exists():
+    if settings.frame_port == SECURE_PORT and not paired(settings):
         raise FrameNotPaired(NOT_PAIRED)  # only "Start pairing" may put that question on the TV
     try:
         try:

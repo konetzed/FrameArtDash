@@ -224,7 +224,7 @@ async def status(request: web.Request) -> web.Response:
             "frame_host": s.frame_host,
             "target_url": s.target_url,
             "interval_min": s.interval_min,
-            "paired": s.token_file.exists(),
+            "paired": frame_mod.paired(s),
             "busy": service.lock.locked(),
             "last_result": service.last_result.as_dict() if service.last_result else None,
             "last_success": service.last_success,

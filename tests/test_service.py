@@ -449,7 +449,7 @@ async def test_art_mode_timeout_before_asking_for_anything_is_unreachable(tmp_pa
         async def power_state(self):
             await asyncio.sleep(1)
 
-    monkeypatch.setattr(service_mod, "ART_SESSION_S", 0.05)
+    monkeypatch.setattr(service_mod, "ART_ASK_S", 0.05)
     assert (await Cards(tmp_path, Silent()).svc.art_mode())["status"] == "unreachable"
 
 
@@ -469,7 +469,28 @@ async def test_art_mode_does_not_wait_for_a_slow_picture(tmp_path, monkeypatch):
     assert cards.fake.switched == 1 and cards.fake.images == ["MY_F0001"]  # nothing uploaded yet
     release.set()
     await asyncio.gather(*cards.svc._tasks)
-    assert cards.fake.shown[-1] is True  # the late picture still ends up on screen
+    assert len(cards.fake.images) == 2  # sent once, and not a second time to get it shown
+    assert cards.fake.shown == [False, True]  # it still ends up on screen
+
+
+async def test_art_mode_opens_one_connection_at_a_time(tmp_path, monkeypatch):
+    cards = Cards(tmp_path, ArtFrame("tv"))
+    async with cards.svc.tv_lock:  # as while a scheduled upload runs
+        asking = asyncio.create_task(cards.svc.art_mode())
+        await asyncio.sleep(0.05)
+        assert not asking.done() and cards.fake.switched == 0
+    assert (await asking)["status"] == "art"
+
+    monkeypatch.setattr(service_mod, "ART_TURN_S", 0.05)
+    cards.fake.power = "tv"
+    async with cards.svc.tv_lock:
+        assert (await cards.svc.art_mode())["status"] == "busy"
+
+
+def test_art_mode_answers_before_the_caller_gives_up():
+    """The example rest_command waits 120 seconds."""
+    waits = ("ART_TURN_S", "ART_ASK_S", "ART_CYCLE_WAIT_S", "ART_SWITCH_S")
+    assert sum(getattr(service_mod, name) for name in waits) < 120
 
 
 @pytest.mark.parametrize("call", ["upload", "delete"])

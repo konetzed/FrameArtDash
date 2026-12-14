@@ -86,3 +86,13 @@ async def test_a_tv_without_a_token_is_not_contacted(tmp_path, monkeypatch):
     with pytest.raises(frame_mod.FrameNotPaired, match="Start pairing"):
         async with frame_mod.connect(settings):
             pass
+
+
+def test_an_empty_token_file_is_not_a_pairing(tmp_path):
+    settings = SettingsStore({"DATA_DIR": str(tmp_path), "FRAME_HOST": "192.0.2.10"}).load()
+    settings.token_file.parent.mkdir(parents=True, exist_ok=True)
+    assert not frame_mod.paired(settings)
+    settings.token_file.write_text("")
+    assert not frame_mod.paired(settings)
+    settings.token_file.write_text("12345678")
+    assert frame_mod.paired(settings)
