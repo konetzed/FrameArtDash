@@ -25,7 +25,7 @@ from frameartdash.cards.store import LayoutError, LayoutStore
 from frameartdash.config import FIELDS, GROUPS, SECRET_KEYS, ConfigError, SettingsStore
 from frameartdash.ha import HAClient, HAError
 from frameartdash.keys import KeyRejected, KeyStore
-from frameartdash.service import Service
+from frameartdash.service import Service, TVBusy
 from frameartdash.webcommon import (
     API_KEY,
     AUTH,
@@ -42,7 +42,7 @@ from frameartdash.webcommon import (
 
 log = logging.getLogger(__name__)
 
-PUBLIC = {"/login", "/healthz", "/refresh", "/favicon.svg"}
+PUBLIC = {"/login", "/healthz", "/refresh", "/artmode", "/favicon.svg"}
 STATIC_TYPES = {
     ".woff2": "font/woff2",
     ".json": "application/json",
@@ -224,7 +224,7 @@ async def status(request: web.Request) -> web.Response:
             "frame_host": s.frame_host,
             "target_url": s.target_url,
             "interval_min": s.interval_min,
-            "paired": s.token_file.exists(),
+            "paired": frame_mod.paired(s),
             "busy": service.lock.locked(),
             "last_result": service.last_result.as_dict() if service.last_result else None,
             "last_success": service.last_success,
@@ -249,6 +249,28 @@ async def refresh_api(request: web.Request) -> web.Response:
     return web.json_response({"status": "accepted"}, status=202)
 
 
+ART_MODE_CODES = {
+    "art": 200,
+    "tv_off": 409,
+    "busy": 409,
+    "test_mode": 409,
+    "not_paired": 409,
+    "not_configured": 400,
+    "error": 502,
+    "unreachable": 503,
+    "not_allowed": 503,
+    "not_confirmed": 504,
+}
+
+
+async def artmode_api(request: web.Request) -> web.Response:
+    service = request.app[SERVICE]
+    result = await service.art_mode()
+    if "error" in result:
+        result["error"] = _for_key(result["error"], service.settings)
+    return web.json_response(result, status=ART_MODE_CODES[result["status"]])
+
+
 async def preview(request: web.Request) -> web.Response:
     result = await request.app[SERVICE].run_cycle(upload=False)
     if result.status != "rendered":
@@ -261,17 +283,40 @@ async def tv_info(request: web.Request) -> web.Response:
     if not settings.frame_host:
         return _json_error("no TV IP address configured")
     try:
-        async with asyncio.timeout(25):
+        async with request.app[SERVICE].tv_turn(), asyncio.timeout(25):
             async with frame_mod.connect(settings) as frame:
                 info = {"power": await frame.power_state()}
                 if info["power"] in frame_mod.POWER_ON_STATES:
                     info["current"] = await frame.current()
                     info["my_photos"] = len(await frame.my_photos())
+    except TVBusy as e:
+        return web.json_response({"power": "busy", "error": str(e)})
+    except frame_mod.FrameNotPaired as e:
+        return web.json_response({"power": "not paired", "error": str(e)})
+    except frame_mod.FrameNotAllowed as e:
+        return web.json_response({"power": "on", "error": str(e)})
     except frame_mod.FrameUnreachable as e:
         return web.json_response({"power": "unreachable", "error": str(e)})
     except Exception as e:  # noqa: BLE001 - shown in the UI
         return web.json_response({"power": "error", "error": str(e) or type(e).__name__})
     return web.json_response(info)
+
+
+async def tv_screen(request: web.Request) -> web.Response:
+    return web.json_response(await request.app[SERVICE].tv_screen())
+
+
+async def set_tv_screen(request: web.Request) -> web.Response:
+    try:
+        body = await request.json()
+        name, value = body["name"], body["value"]
+    except (ValueError, KeyError, TypeError):
+        return _json_error("expected a name and a value")
+    try:
+        frame_mod.check_screen_value(name, value)
+    except ValueError as e:
+        return _json_error(str(e))
+    return web.json_response(await request.app[SERVICE].tv_screen((name, value)))
 
 
 async def pair(request: web.Request) -> web.Response:
@@ -395,7 +440,6 @@ async def get_settings(request: web.Request) -> web.Response:
                     "kind": f.kind,
                     "help": f.help,
                     "options": f.options,
-                    "advanced": f.advanced,
                     "only": f.only,
                     "default": f.default,
                 }
@@ -565,15 +609,26 @@ async def healthz(request: web.Request) -> web.Response:
     return web.json_response(body, status=200 if alive else 503)
 
 
-async def refresh_with_key(request: web.Request) -> web.Response:
-    """For Home Assistant: ``POST /refresh`` with ``Authorization: Bearer <api key>``."""
+def _has_api_key(request: web.Request) -> bool:
     header = request.headers.get("Authorization", "")
     key = (
         header.removeprefix("Bearer ").strip() or request.headers.get("X-Api-Key") or request.query.get("key")
     )
-    if not request.app[AUTH].check_api_key(key):
+    return request.app[AUTH].check_api_key(key)
+
+
+async def refresh_with_key(request: web.Request) -> web.Response:
+    """For Home Assistant: ``POST /refresh`` with ``Authorization: Bearer <api key>``."""
+    if not _has_api_key(request):
         return _json_error("invalid API key", 401)
     return await refresh_api(request)
+
+
+async def artmode_with_key(request: web.Request) -> web.Response:
+    """For Home Assistant: ``POST /artmode``, with the same key as ``/refresh``."""
+    if not _has_api_key(request):
+        return _json_error("invalid API key", 401)
+    return await artmode_api(request)
 
 
 # -- app ----------------------------------------------------------------------
@@ -600,6 +655,7 @@ def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool
     r.add_post("/logout", logout)
     r.add_get("/healthz", healthz)
     r.add_post("/refresh", refresh_with_key)
+    r.add_post("/artmode", artmode_with_key)
     r.add_get("/api/status", status)
     r.add_get("/api/logs", logs)
     r.add_get("/api/settings", get_settings)
@@ -609,6 +665,8 @@ def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool
     r.add_get("/api/preview.jpg", preview_image)
     r.add_get("/api/history/{name}", history_image)
     r.add_get("/api/tv", tv_info)
+    r.add_get("/api/tv/screen", tv_screen)
+    r.add_put("/api/tv/screen", set_tv_screen)
     r.add_post("/api/pair", pair)
     r.add_get("/api/api-key", get_api_key)
     r.add_post("/api/api-key", rotate_api_key)
@@ -634,6 +692,7 @@ def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool
             "cards_schema": cards_schema,
             "ha_entities": ha_entities,
             "refresh": refresh_api,
+            "artmode": artmode_api,
         },
     )
 

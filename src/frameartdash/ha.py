@@ -88,14 +88,21 @@ class HAClient:
     async def states(self) -> dict[str, dict]:
         return {s["entity_id"]: s for s in await self._get("/api/states")}
 
-    async def history(self, entity_ids: list[str], hours: float) -> dict[str, list[tuple[datetime, float]]]:
-        """Numeric history per entity, oldest first. Non-numeric states are skipped."""
+    async def history(
+        self, entity_ids: list[str], hours: float, end: datetime | None = None
+    ) -> dict[str, list[tuple[datetime, float]]]:
+        """Numeric history per entity, oldest first. Non-numeric states are skipped.
+
+        It starts ``hours`` before ``end`` (default: now) and always reaches the present.
+        """
         if not entity_ids:
             return {}
-        start = datetime.now(UTC) - timedelta(hours=hours)
+        now = datetime.now(UTC)
+        start = (end or now).astimezone(UTC) - timedelta(hours=hours)
         raw = await self._get(
             "/api/history/period/" + quote(start.isoformat()),
             filter_entity_id=",".join(entity_ids),
+            end_time=now.isoformat(),  # without it Home Assistant stops a day after the start
             minimal_response="",
             no_attributes="",
         )

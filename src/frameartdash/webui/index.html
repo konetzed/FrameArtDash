@@ -98,9 +98,6 @@
   .switch input:checked { background:var(--gold); }
   .switch input:checked::after { transform:translateX(18px); }
   .secret-state { font-size:12px; color:var(--ok); margin-left:6px; }
-  .advanced-toggle { margin:24px 0 12px; }
-  .adv { display:none; }
-  .show-adv .adv { display:block; }
   .mode-cards .only-dashboard { display:none !important; }
   .savebar { display:flex; align-items:center; gap:14px; margin-top:28px; padding-top:20px; border-top:1px solid var(--line); }
   .msg { font-size:14px; color:var(--muted); }
@@ -110,6 +107,11 @@
   .box h3 { margin:0 0 6px; font:500 18px var(--serif); }
   .box p { margin:0 0 14px; color:var(--muted); font-size:14px; }
   .row { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+  .screen-row { display:grid; grid-template-columns:200px minmax(0,320px) 40px; gap:12px; align-items:center; margin-top:12px; font-size:14px; }
+  .screen-row input[type=range] { width:100%; accent-color:var(--gold); }
+  .screen-warn { display:flex; flex-wrap:wrap; gap:10px; justify-content:space-between; align-items:center; margin-top:14px; padding:10px 14px; border:1px solid rgba(214,178,94,.35); background:rgba(214,178,94,.08); border-radius:12px; color:#e5d3a4; font-size:14px; }
+  .screen-help { grid-column:2 / -1; margin-top:-8px; font-size:12px; color:var(--faint); }
+  @media (max-width: 600px) { .screen-row { grid-template-columns:1fr; gap:4px; } .screen-help { grid-column:1; margin-top:0; } }
 
   .art { border-radius:10px; }
   .art.over { outline:1.5px dashed var(--gold); outline-offset:8px; }
@@ -252,7 +254,6 @@
     <div class="tabs" id="tabs"></div>
     <form id="settingsForm" autocomplete="off">
       <div id="panels"></div>
-      <div class="advanced-toggle"><label class="switch"><input type="checkbox" id="advToggle"> Show advanced settings</label></div>
       <div class="savebar">
         <button class="btn primary" type="submit">Save settings</button>
         <span class="msg" id="saveMsg"></span>
@@ -366,7 +367,7 @@ async function loadStatus() {
 
   const p = status.pairing;
   if ($("pairMsg")) {
-    $("pairMsg").textContent = p.message || (status.paired ? "Paired – token stored." : "Not paired yet.");
+    $("pairMsg").textContent = p.message || (status.paired ? "A token is saved." : "Not paired yet.");
     $("pairMsg").className = "msg " + (p.state === "error" ? "bad" : (p.state === "paired" || (status.paired && p.state === "idle")) ? "ok" : "");
     $("pairBtn").disabled = p.state === "waiting";
   }
@@ -495,7 +496,7 @@ $("rotateKey").onclick = async () => {
 // -- settings ----------------------------------------------------------------
 function fieldHtml(f, value, secretSet) {
   const id = "f_" + f.key, help = f.help ? `<div class="help">${esc(f.help)}</div>` : "";
-  const cls = "field" + (f.advanced ? " adv" : "") + (f.only ? " only-" + f.only : "");
+  const cls = "field" + (f.only ? " only-" + f.only : "");
   let input;
   if (f.kind === "bool") {
     const on = String(value).toLowerCase() === "true";
@@ -526,7 +527,97 @@ const tvBox = `
     <div class="row"><button class="btn primary" type="button" id="pairBtn">Start pairing</button>
       <label class="switch" style="padding:0"><input type="checkbox" id="pairForce"> Request a new token</label>
       <span class="msg" id="pairMsg"></span></div>
+    <div class="help-line" style="margin:10px 0 0">Request a new token: tick this if the TV has stopped accepting the app, so that it asks you to press Allow again.</div>
   </div>`;
+
+// -- the TV's own Art Mode settings -------------------------------------------
+// Read when the TV tab is opened. Nothing on the TV changes unless a control here is used.
+const screenBox = `
+  <div class="box">
+    <h3>TV screen</h3>
+    <p>Art Mode settings kept on the TV itself. A change here goes straight to the TV, without Save settings.</p>
+    <div id="screenBody"></div>
+    <div class="row" style="margin-top:14px"><button class="btn small" type="button" id="screenRead">Read from the TV</button>
+      <span class="msg" id="screenMsg"></span></div>
+  </div>`;
+const SCREEN_STATES = {
+  tv_off: "The TV is off. Turn it on, then read again.",
+  unreachable: "The TV can't be reached.",
+  test_mode: "Test mode is on, so the TV isn't contacted.",
+  not_configured: "Enter and save the TV IP address first.",
+};
+const SCREEN_LABELS = { brightness: "Brightness", color_temperature: "Color temperature", motion_sensitivity: "Motion sensitivity" };
+const SCREEN_HELP = {
+  brightness: "How bright the painting is in Art Mode.",
+  color_temperature: "Tints the painting warmer or cooler in Art Mode.",
+  light_sensor: "While this is on, the TV sets its brightness to suit the light in the room.",
+  motion_sensitivity: "How easily the TV notices that someone is in the room.",
+  motion_timer: "The TV turns its screen off after this long with nobody moving, and on again when it senses someone.",
+};
+let screenBusy = false, screenShown = null;  // screenShown: what the TV last reported
+
+function screenHtml(sc) {
+  const row = (name, label, control, value = "") =>
+    `<div class="screen-row"><label for="sc_${name}">${label}</label>${control}<span>${value}</span><span class="screen-help">${SCREEN_HELP[name]}</span></div>`;
+  const pick = (name, options, current) => `<select class="inp" id="sc_${name}" data-screen="${name}" form="none">${options.map(([v, text]) =>
+    `<option value="${esc(v)}" ${String(v) === String(current) ? "selected" : ""}>${esc(text)}</option>`).join("")}</select>`;
+  const slider = (name) => sc[name] && row(name, SCREEN_LABELS[name],
+    `<input type="range" id="sc_${name}" data-screen="${name}" form="none" min="${sc[name].min}" max="${sc[name].max}" step="1" value="${sc[name].value}">`,
+    sc[name].value);
+  const after = (t) => t === "off" ? "Never" : Number(t) < 60 ? `After ${Number(t)} minutes` : `After ${Number(t) / 60} hour${t === "60" ? "" : "s"}`;
+  const sens = sc.motion_sensitivity, timer = sc.motion_timer;
+  let html = (slider("brightness") || "") + (slider("color_temperature") || "");
+  if ("light_sensor" in sc) html += row("light_sensor", "Light sensor",
+    `<label class="switch" style="padding:0"><input type="checkbox" id="sc_light_sensor" data-screen="light_sensor" form="none" ${sc.light_sensor ? "checked" : ""}> Adjust brightness to the room</label>`);
+  if (sens) html += sens.min === 1 && sens.max === 3
+    ? row("motion_sensitivity", SCREEN_LABELS.motion_sensitivity, pick("motion_sensitivity", [[1, "Low"], [2, "Medium"], [3, "High"]], sens.value))
+    : slider("motion_sensitivity");
+  if (timer) html += row("motion_timer", "Screen off with no motion", pick("motion_timer", timer.options.map((t) => [t, after(t)]), timer.value));
+  if (sc.slideshow) html += `<div class="screen-warn"><span>The TV's own slideshow is on, so it changes the picture by itself.</span>
+    <button class="btn small" type="button" data-screen="slideshow">Turn it off</button></div>`;
+  if (sc.picture_mode === "photo") html += `<div class="screen-warn"><span>The picture mode is Photo. Art is the mode for paintings.</span>
+    <button class="btn small" type="button" data-screen="picture_mode">Use Art</button></div>`;
+  return html;
+}
+
+function screenValue(el) {
+  const name = el.dataset.screen;
+  if (name === "slideshow") return false;
+  if (name === "picture_mode") return "art";
+  if (name === "light_sensor") return el.checked;
+  return name === "motion_timer" ? el.value : Number(el.value);
+}
+
+async function tvScreen(change) {
+  if (screenBusy) return;
+  screenBusy = true;
+  const msg = $("screenMsg");
+  $("screenBody").querySelectorAll("input, select, button").forEach((el) => el.disabled = true);
+  $("screenRead").disabled = true;
+  msg.textContent = change ? "Sending to the TV…" : "Reading the TV…"; msg.className = "msg";
+  let res;
+  try {
+    res = await api("/api/tv/screen", change
+      ? { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(change) } : {});
+  } catch (e) { res = { status: "error", error: e.message }; }
+  screenBusy = false;
+  let text = res.status === "ok" ? `Read from the TV at ${new Date().toLocaleTimeString([], { timeStyle: "short" })}.`
+    : SCREEN_STATES[res.status] || res.error, bad = res.status !== "ok";
+  if (res.status === "ok") {
+    screenShown = res.screen;
+    const now = change && res.screen[change.name];
+    if (change && (now?.value ?? now) !== change.value) { text = "The TV didn't take that change."; bad = true; }
+  } else if (!change) screenShown = null;  // after a failed change, keep showing what was there
+  // The settings may have been redrawn while waiting, so look the elements up again.
+  $("screenMsg").textContent = text; $("screenMsg").className = bad ? "msg bad" : "msg";
+  $("screenRead").disabled = false;
+  $("screenBody").innerHTML = screenShown ? screenHtml(screenShown) : "";
+  $("screenBody").querySelectorAll("[data-screen]").forEach((el) => {
+    const send = () => tvScreen({ name: el.dataset.screen, value: screenValue(el) });
+    if (el.tagName === "BUTTON") el.onclick = send; else el.onchange = send;
+    if (el.type === "range") el.oninput = () => el.nextElementSibling.textContent = el.value;
+  });
+}
 
 async function loadSettings() {
   schema = await api("/api/settings");
@@ -536,13 +627,16 @@ async function loadSettings() {
   panels.innerHTML = schema.groups.map((g) => `
     <div class="panel ${g === activeTab ? "active" : ""}" data-panel="${g}">
       <div class="grid">${schema.fields.filter((f) => f.group === g).map((f) => fieldHtml(f, schema.values[f.key], schema.secrets_set[f.key])).join("")}</div>
-      ${g === "TV" ? tvBox : ""}
+      ${g === "TV" ? tvBox + screenBox : ""}
     </div>`).join("");
   tabs.querySelectorAll(".tab").forEach((t) => t.onclick = () => {
     activeTab = t.dataset.tab;
     tabs.querySelectorAll(".tab").forEach((x) => x.classList.toggle("active", x === t));
     panels.querySelectorAll(".panel").forEach((p) => p.classList.toggle("active", p.dataset.panel === t.dataset.tab));
+    if (activeTab === "TV") tvScreen();
   });
+  $("screenRead").onclick = () => tvScreen();
+  if (activeTab === "TV") tvScreen();
   panels.querySelectorAll("[data-clear]").forEach((a) => a.onclick = async (ev) => {
     ev.preventDefault();
     if (!confirm("Remove the stored value?")) return;
@@ -592,6 +686,7 @@ function paintingsHtml(f) {
         </select></label>
       <span class="msg" id="artMsg"></span>
     </div>
+    <div class="help-line">New uploads: how a painting you add fits the screen. You can change each one afterwards.</div>
     <div class="help-line">${FORMAT_LINE}</div>
   </div>`;
 }
@@ -1179,8 +1274,6 @@ $("copyNewKey").onclick = async () => {
   setTimeout(() => ($("copyNewKey").textContent = "Copy"), ok ? 1500 : 6000);
 };
 $("hideNewKey").onclick = hideNewKey;
-
-$("advToggle").onchange = (e) => $("panels").classList.toggle("show-adv", e.target.checked);
 
 $("settingsForm").onsubmit = async (e) => {
   e.preventDefault();

@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from frameartdash.cards.i18n import Locale
@@ -84,6 +84,16 @@ def history_hours(options: dict) -> float:
         return 24.0
 
 
+# A graph's right edge moves in whole steps, so the same data draws the same picture.
+_STEPS = (60, 120, 180, 300, 600, 900, 1800, 3600)
+
+
+def window_end(now: datetime, hours: float) -> datetime:
+    """Where a graph over ``hours`` ends: ``now``, rounded down to a step too small to see."""
+    step = max(s for s in _STEPS if s <= max(60.0, hours * 3600 / 96))
+    return datetime.fromtimestamp(now.timestamp() // step * step, UTC).astimezone(now.tzinfo)
+
+
 async def collect(
     ha: HAClient, layout: dict, tz: str | None, lang: str, now: datetime | None = None
 ) -> CardData:
@@ -111,7 +121,7 @@ async def collect(
             hours = max(hours, history_hours(c["options"]))
 
     async def get_history():
-        data.history = await ha.history(sorted(history_ids), hours)
+        data.history = await ha.history(sorted(history_ids), hours, window_end(data.now, hours))
 
     if history_ids:
         tasks.append(("history", get_history()))

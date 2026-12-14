@@ -544,6 +544,7 @@ def add_routes(router: web.UrlDispatcher, shared: dict) -> None:
         ("GET", "/entities", shared["ha_entities"], agent),
         ("POST", "/preview", draft_preview, agent),
         ("POST", "/refresh", shared["refresh"], agent),
+        ("POST", "/artmode", shared["artmode"], agent),
     ]
     for method, path, handler, scopes in routes:
         router.add_route(method, "/api/v1" + path, scoped(handler, *scopes))

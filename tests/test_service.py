@@ -1,9 +1,12 @@
+import asyncio
 import io
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import datetime, timedelta
 
+import pytest
 from PIL import Image, ImageDraw
 
+from frameartdash import frame as frame_mod, service as service_mod
 from frameartdash.config import Settings
 from frameartdash.service import Service
 
@@ -220,8 +223,12 @@ async def test_cards_layout_uses_card_renderer(tmp_path):
     )
     calls = []
 
-    async def card_renderer(s, layout):
+    async def card_page(s, layout):
         calls.append(layout)
+        return "<p>cards</p>", None
+
+    async def card_renderer(s, html, tz):
+        assert html == "<p>cards</p>"
         return _png("cards")
 
     async def renderer(s):
@@ -236,6 +243,7 @@ async def test_cards_layout_uses_card_renderer(tmp_path):
         renderer=renderer,
         frame_factory=factory,
         card_renderer=card_renderer,
+        card_page=card_page,
         clock=lambda: datetime(2026, 1, 1, 12),
     )
     result = await svc.run_cycle()
@@ -261,3 +269,244 @@ async def test_select_shows_immediately_only_in_art_mode(tmp_path):
     on = FakeFrame(power="on")
     await _service(tmp_path / "c", on, ["11.1"]).run_cycle()
     assert on.shown == [False]
+
+
+# -- cards: upload on change, minimum time ------------------------------------
+
+
+class Cards:
+    """A service in cards mode whose page, clock and TV the test controls."""
+
+    def __init__(self, tmp_path, fake=None, **env):
+        self.text, self.now, self.renders = "71", datetime(2026, 1, 1, 12).astimezone(), 0
+        self.fake = fake or FakeFrame()
+        self.settings = Settings.from_env(
+            {
+                "LAYOUT": "cards",
+                "HA_URL": "http://ha",
+                "HA_TOKEN": "t",
+                "FRAME_HOST": "tv",
+                "DATA_DIR": str(tmp_path),
+                "RETRIES": "1",
+                **env,
+            }
+        )
+
+        async def card_page(s, layout):
+            return f"<p>{self.text}</p>", None
+
+        async def card_renderer(s, html, tz):
+            self.renders += 1
+            return _png("same picture")  # too small a change to see in the picture
+
+        @asynccontextmanager
+        async def factory(_settings):
+            if isinstance(self.fake, Exception):
+                raise self.fake
+            yield self.fake
+
+        self.svc = Service(
+            self.settings,
+            frame_factory=factory,
+            card_renderer=card_renderer,
+            card_page=card_page,
+            clock=lambda: self.now,
+        )
+
+    async def cycle(self, minutes=0, text=None, **kw):
+        self.now += timedelta(minutes=minutes)
+        if text is not None:
+            self.text = text
+        return await self.svc.run_cycle(**kw)
+
+
+async def test_cards_upload_when_what_they_say_changes(tmp_path):
+    cards = Cards(tmp_path)
+    assert (await cards.cycle()).status == "uploaded"
+    same = await cards.cycle(10)
+    assert same.status == "unchanged" and same.reason == "nothing on the cards changed"
+    assert cards.renders == 1  # nothing was drawn for an unchanged page
+    # The picture looks the same to the difference hash, but the page says something else.
+    assert (await cards.cycle(10, "72")).status == "uploaded"
+    assert (await cards.cycle(10, force=True)).status == "uploaded"
+
+
+async def test_change_threshold_zero_uploads_every_cycle(tmp_path):
+    cards = Cards(tmp_path, DIFF_THRESHOLD="0")
+    await cards.cycle()
+    assert (await cards.cycle(10)).status == "uploaded"
+
+
+async def test_minimum_time_holds_a_change_and_sends_the_latest(tmp_path):
+    cards = Cards(tmp_path, MIN_UPLOAD_MIN="15")
+    await cards.cycle()
+    held = await cards.cycle(10, "72")
+    assert held.status == "skipped" and held.reason.startswith("5 min left")
+    assert cards.svc._upload_wait == 300
+    assert (await cards.cycle(5, "73")).status == "uploaded"
+    assert cards.svc._upload_wait == 0
+    # Inside the minimum again, but with nothing new there is nothing to wait for.
+    same = await cards.cycle(1)
+    assert same.status == "unchanged" and cards.svc._upload_wait == 0
+    assert (await cards.cycle(20)).status == "unchanged"
+
+
+async def test_minimum_time_does_not_hold_what_was_asked_for(tmp_path):
+    cards = Cards(tmp_path, MIN_UPLOAD_MIN="60")
+    await cards.cycle()
+    assert (await cards.cycle(1, force=True)).status == "uploaded"
+    cards.svc.apply_settings(cards.settings)  # saving the settings shows the result at once
+    assert (await cards.cycle(1)).status == "uploaded"
+
+
+async def test_minimum_time_survives_a_clock_set_back(tmp_path):
+    cards = Cards(tmp_path, MIN_UPLOAD_MIN="15")
+    await cards.cycle()
+    await cards.cycle(-60 * 24, "72")
+    assert cards.svc._upload_wait == 15 * 60
+
+
+# -- art mode -------------------------------------------------------------------
+
+
+class ArtFrame(FakeFrame):
+    def __init__(self, power="tv", confirm=True):
+        super().__init__(power)
+        self.confirm, self.switched = confirm, 0
+
+    async def enter_art_mode(self, timeout):
+        self.switched += 1
+        self.calls.append("art mode")
+        if self.confirm:
+            self.power = "art"
+        return self.confirm
+
+    async def art_mode(self):
+        return self.confirm
+
+
+async def test_art_mode_sends_a_fresh_picture_then_switches_and_shows_it(tmp_path):
+    cards = Cards(tmp_path, ArtFrame("tv"))
+    result = await cards.svc.art_mode()
+    assert result == {"status": "art", "power_before": "tv", "changed": True, "cycle": "uploaded"}
+    fake = cards.fake
+    cid = fake.images[-1]
+    assert fake.calls.index(f"upload {cid}") < fake.calls.index("art mode")
+    assert fake.shown == [False, True]  # held back while the app was on, shown after the switch
+
+
+async def test_art_mode_leaves_a_tv_that_is_already_there_or_off(tmp_path):
+    art = Cards(tmp_path / "a", ArtFrame("art"))
+    assert (await art.svc.art_mode()) == {"status": "art", "power_before": "art", "changed": False}
+    for power in ("off", "standby"):
+        off = Cards(tmp_path / power, ArtFrame(power))
+        assert (await off.svc.art_mode())["status"] == "tv_off"
+        assert off.fake.switched == 0 and off.renders == 0
+    assert art.fake.switched == 0 and art.renders == 0
+
+
+async def test_art_mode_uploads_after_the_switch_if_only_in_art_mode(tmp_path):
+    cards = Cards(tmp_path, ArtFrame("tv"), ONLY_IN_ARTMODE="true")
+    result = await cards.svc.art_mode()
+    assert result["cycle"] == "started"  # the answer does not wait for this upload
+    await asyncio.gather(*cards.svc._tasks)
+    assert cards.fake.calls.index("art mode") < cards.fake.calls.index(f"upload {cards.fake.images[-1]}")
+    assert cards.fake.shown == [True]
+
+
+async def test_art_mode_failures(tmp_path, monkeypatch):
+    monkeypatch.setattr(service_mod, "ART_CONFIRM_S", 0.05)
+    monkeypatch.setattr(service_mod, "ART_RETRY_S", 0.01)
+    stubborn = Cards(tmp_path / "a", ArtFrame("tv", confirm=False))
+    result = await stubborn.svc.art_mode()
+    assert result["status"] == "not_confirmed" and stubborn.fake.switched > 1
+    assert stubborn.fake.shown == [False]
+
+    gone = Cards(tmp_path / "b", frame_mod.FrameUnreachable("tv not reachable"))
+    assert (await gone.svc.art_mode())["status"] == "unreachable"
+
+    dry = Cards(tmp_path / "c", ArtFrame(), DRY_RUN="true")
+    assert (await dry.svc.art_mode())["status"] == "test_mode"
+    assert dry.fake.switched == 0
+
+    async with stubborn.svc._art_lock:
+        assert (await stubborn.svc.art_mode())["status"] == "busy"
+
+
+@pytest.mark.parametrize(
+    ("failure", "status"),
+    [
+        (frame_mod.FrameNotAllowed("waiting"), "not_allowed"),
+        (frame_mod.FrameNotPaired("no token"), "not_paired"),
+    ],
+)
+async def test_art_mode_says_what_the_tv_is_waiting_for(tmp_path, failure, status):
+    assert (await Cards(tmp_path, failure).svc.art_mode())["status"] == status
+
+
+async def test_art_mode_timeout_before_asking_for_anything_is_unreachable(tmp_path, monkeypatch):
+    class Silent(ArtFrame):
+        async def power_state(self):
+            await asyncio.sleep(1)
+
+    monkeypatch.setattr(service_mod, "ART_ASK_S", 0.05)
+    assert (await Cards(tmp_path, Silent()).svc.art_mode())["status"] == "unreachable"
+
+
+async def test_art_mode_does_not_wait_for_a_slow_picture(tmp_path, monkeypatch):
+    monkeypatch.setattr(service_mod, "ART_CYCLE_WAIT_S", 0.05)
+    cards = Cards(tmp_path, ArtFrame("tv"))
+    release = asyncio.Event()
+    build = cards.svc.card_page
+
+    async def slow(settings, layout):
+        await release.wait()
+        return await build(settings, layout)
+
+    cards.svc.card_page = slow
+    result = await cards.svc.art_mode()
+    assert (result["status"], result["cycle"]) == ("art", "started")
+    assert cards.fake.switched == 1 and cards.fake.images == ["MY_F0001"]  # nothing uploaded yet
+    release.set()
+    await asyncio.gather(*cards.svc._tasks)
+    assert len(cards.fake.images) == 2  # sent once, and not a second time to get it shown
+    assert cards.fake.shown == [False, True]  # it still ends up on screen
+
+
+async def test_art_mode_opens_one_connection_at_a_time(tmp_path, monkeypatch):
+    cards = Cards(tmp_path, ArtFrame("tv"))
+    async with cards.svc.tv_lock:  # as while a scheduled upload runs
+        asking = asyncio.create_task(cards.svc.art_mode())
+        await asyncio.sleep(0.05)
+        assert not asking.done() and cards.fake.switched == 0
+    assert (await asking)["status"] == "art"
+
+    monkeypatch.setattr(service_mod, "ART_TURN_S", 0.05)
+    cards.fake.power = "tv"
+    async with cards.svc.tv_lock:
+        assert (await cards.svc.art_mode())["status"] == "busy"
+
+
+def test_art_mode_answers_before_the_caller_gives_up():
+    """The example rest_command waits 120 seconds."""
+    waits = ("ART_TURN_S", "ART_ASK_S", "ART_CYCLE_WAIT_S", "ART_SWITCH_S")
+    assert sum(getattr(service_mod, name) for name in waits) < 120
+
+
+@pytest.mark.parametrize("call", ["upload", "delete"])
+async def test_settings_saved_while_a_cycle_runs_are_not_lost(tmp_path, call):
+    """The cycle must not write back what it read before the save, or nothing would be sent."""
+    cards = Cards(tmp_path, MIN_UPLOAD_MIN="60")
+    await cards.cycle()
+    original = getattr(cards.fake, call)
+
+    async def save_meanwhile(*args, **kwargs):
+        setattr(cards.fake, call, original)
+        cards.svc.apply_settings(cards.settings)  # e.g. a new matte, which no card page shows
+        return await original(*args, **kwargs)
+
+    setattr(cards.fake, call, save_meanwhile)
+    assert (await cards.cycle(61, "72")).status == "uploaded"
+    assert cards.svc.preview_pending
+    assert (await cards.cycle(1)).status == "uploaded"
+    assert (await cards.cycle(61)).status == "unchanged"

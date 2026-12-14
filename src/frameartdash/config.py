@@ -41,7 +41,6 @@ class Field:
     kind: str = "text"  # text | url | secret | number | bool | select | textarea | background
     help: str = ""
     options: tuple[str, ...] = ()
-    advanced: bool = False
     only: str = ""  # shown only for this LAYOUT
 
 
@@ -56,14 +55,15 @@ FIELDS: tuple[Field, ...] = (
         "dashboard",
         kind="select",
         options=LAYOUTS,
-        help="dashboard: screenshot of a web page. cards: live cards placed on your background in the card editor.",
+        help="cards: live Home Assistant cards placed on your painting with the card editor. "
+        "dashboard: a screenshot of a web page.",
     ),
     Field(
         "TARGET_URL",
         "Dashboard URL",
         "Source",
         kind="url",
-        help="Page to render, e.g. http://homeassistant.local:8123/frame-dash/art",
+        help="The web page to take the picture of, e.g. http://homeassistant.local:8123/frame-dash/art",
         only="dashboard",
     ),
     Field(
@@ -71,20 +71,22 @@ FIELDS: tuple[Field, ...] = (
         "Home Assistant token",
         "Source",
         kind="secret",
-        help="Long-lived access token (HA profile → Security). Enables Home Assistant mode.",
+        help="Lets the app read your Home Assistant values. In Home Assistant, open your profile, then"
+        " Security, and create a long-lived access token.",
     ),
     Field(
         "HA_URL",
         "Home Assistant URL",
         "Source",
         kind="url",
-        help="e.g. http://homeassistant.local:8123. Needed for cards; defaults to the dashboard URL's origin.",
+        help="Where Home Assistant is, e.g. http://homeassistant.local:8123. Needed for cards; for a "
+        "dashboard it defaults to the dashboard's address.",
     ),
     Field(
         "HA_THEME",
         "HA theme",
         "Source",
-        help="Frontend theme, e.g. frame. Empty: dashboard default.",
+        help="Home Assistant theme to use for the picture, e.g. frame. Empty: the dashboard's usual theme.",
         only="dashboard",
     ),
     Field(
@@ -93,36 +95,54 @@ FIELDS: tuple[Field, ...] = (
         "Source",
         kind="select",
         options=("", "true", "false"),
-        help="Force dark or light mode of the theme.",
+        help="Force the theme's dark mode (true) or light mode (false) for the picture.",
         only="dashboard",
     ),
     Field(
-        "HA_LANGUAGE", "Language", "Source", advanced=True, help="e.g. en, de. Default: from Home Assistant"
+        "HA_LANGUAGE",
+        "Language",
+        "Source",
+        help="Language of dates and words on the picture, e.g. en or de. Empty: Home Assistant's language.",
     ),
     Field(
         "TIME_ZONE",
         "Time zone",
         "Source",
-        advanced=True,
-        help="e.g. Europe/Berlin. Default: from Home Assistant, else the container's TZ",
+        help="Time zone for dates and times on the picture, e.g. Europe/Berlin. Empty: Home Assistant's.",
     ),
-    Field("HIDE_CHROME", "Hide header and sidebar", "Source", "true", kind="bool", only="dashboard"),
+    Field(
+        "HIDE_CHROME",
+        "Hide header and sidebar",
+        "Source",
+        "true",
+        kind="bool",
+        only="dashboard",
+        help="Leaves Home Assistant's top bar and side menu out of the picture.",
+    ),
     Field(
         "WAIT_SELECTOR",
         "Wait for selector",
         "Source",
-        advanced=True,
-        help="CSS selector to wait for. Defaults to home-assistant in HA mode.",
+        help="The picture is taken once this part of the page (a CSS selector) has appeared. Empty: "
+        "waits for the Home Assistant app when a token is set.",
         only="dashboard",
     ),
-    Field("VIEWPORT", "Viewport", "Source", "1920x1080", help="Browser size in CSS pixels", only="dashboard"),
+    Field(
+        "VIEWPORT",
+        "Viewport",
+        "Source",
+        "1920x1080",
+        help="Size of the browser window the page is drawn in, as width x height. A smaller size makes"
+        " everything on the page larger.",
+        only="dashboard",
+    ),
     Field(
         "DEVICE_SCALE",
         "Device scale",
         "Source",
         "2",
         kind="number",
-        help="1920x1080 × 2 renders at native 4K sharpness",
+        help="Sharpness. A 1920x1080 window at scale 2 gives a sharp 4K picture.",
         only="dashboard",
     ),
     Field(
@@ -131,17 +151,23 @@ FIELDS: tuple[Field, ...] = (
         "Source",
         "3000",
         kind="number",
-        help="Time for charts and animations to finish",
+        help="Extra time after the page loads, so charts and animations can finish. 1000 = one second.",
         only="dashboard",
     ),
-    Field("EXTRA_CSS", "Extra CSS", "Source", kind="textarea", advanced=True, only="dashboard"),
+    Field(
+        "EXTRA_CSS",
+        "Extra CSS",
+        "Source",
+        kind="textarea",
+        only="dashboard",
+        help="Your own style rules, added to the page before the picture is taken, e.g. to hide a button.",
+    ),
     Field(
         "BASIC_AUTH",
         "Basic auth",
         "Source",
         kind="secret",
-        advanced=True,
-        help="user:password",
+        help="Only for a page that asks for a name and password. Written as user:password.",
         only="dashboard",
     ),
     Field(
@@ -149,35 +175,90 @@ FIELDS: tuple[Field, ...] = (
         "Extra headers",
         "Source",
         kind="textarea",
-        advanced=True,
-        help='JSON object, e.g. {"X-Api-Key": "…"}',
+        help='Only if the page needs extra HTTP headers, written as JSON, e.g. {"X-Api-Key": "…"}',
         only="dashboard",
     ),
-    Field("RENDER_TIMEOUT", "Render timeout (s)", "Source", "60", kind="number", advanced=True),
+    Field(
+        "RENDER_TIMEOUT",
+        "Render timeout (s)",
+        "Source",
+        "60",
+        kind="number",
+        help="How many seconds drawing the picture may take before it counts as failed.",
+    ),
     # TV
-    Field("FRAME_HOST", "TV IP address", "TV", help="IP of the Samsung The Frame"),
-    Field("FRAME_PORT", "TV port", "TV", "8002", kind="number", advanced=True),
-    Field("MATTE", "Matte", "TV", "none", help="none, shadowbox_polar, modern_apricot, …"),
+    Field(
+        "FRAME_HOST",
+        "TV IP address",
+        "TV",
+        help="The Frame's address on your network, e.g. 192.168.1.50. Look in the TV's network settings.",
+    ),
+    Field(
+        "FRAME_PORT",
+        "TV port",
+        "TV",
+        "8002",
+        kind="number",
+        help="The network port the app uses to reach the TV. Leave 8002 unless your TV needs another.",
+    ),
+    Field(
+        "MATTE",
+        "Matte",
+        "TV",
+        "none",
+        help="A colored border the TV draws around the picture, like the mat in a picture frame. It "
+        "takes up space at the edges, where cards may sit. none = no border. Otherwise type "
+        "style_color, e.g. shadowbox_polar. Styles: modern, modernthin, modernwide, flexible, "
+        "shadowbox, panoramic, triptych, mix, squares. Colors: black, neutral, antique, warm, "
+        "polar, sand, seafoam, sage, burgandy, navy, apricot, byzantine, lavender, redorange, "
+        "skyblue, turquoise. Your TV may not offer all of them.",
+    ),
     Field(
         "DRY_RUN",
         "Test mode",
         "TV",
         "false",
         kind="bool",
-        help="Render previews on schedule but never contact the TV.",
+        help="Draws pictures on schedule but never contacts the TV. For trying settings out.",
     ),
-    Field("ONLY_IN_ARTMODE", "Only while in Art Mode", "TV", "false", kind="bool"),
+    Field(
+        "ONLY_IN_ARTMODE",
+        "Only while in Art Mode",
+        "TV",
+        "false",
+        kind="bool",
+        help="On: nothing is uploaded unless the TV is in Art Mode. Off: also uploads while you watch "
+        "TV, without interrupting; the picture is there the next time Art Mode is on.",
+    ),
     Field(
         "CLEANUP_UNMANAGED",
         "Delete all other uploaded pictures",
         "TV",
         "false",
         kind="bool",
-        help="Careful: removes every MY_* picture on the TV that FrameArtDash did not upload.",
+        help="Careful: also deletes every picture in My Photos on the TV that this app did not upload,"
+        " including your own.",
     ),
-    Field("UPLOAD_TIMEOUT", "Upload timeout (s)", "TV", "60", kind="number", advanced=True),
+    Field(
+        "UPLOAD_TIMEOUT",
+        "Upload timeout (s)",
+        "TV",
+        "60",
+        kind="number",
+        help="How many seconds to wait for the TV to take a picture. Raise it if uploads fail on a "
+        "slow network.",
+    ),
     # Look
-    Field("STYLE", "Background", "Look", "blur", kind="select", options=STYLES),
+    Field(
+        "STYLE",
+        "Background",
+        "Look",
+        "blur",
+        kind="select",
+        options=STYLES,
+        help="What is behind your cards or dashboard. image: one of your paintings. gradient: two "
+        "colors. blur: a blurred copy of the dashboard (with cards, this shows the gradient).",
+    ),
     Field("BG_IMAGE", "Paintings", "Look", kind="background", help="Used with background = image"),
     Field(
         "BG_ROTATE",
@@ -191,30 +272,102 @@ FIELDS: tuple[Field, ...] = (
     # but ignores unknown keys, so going back to it stays possible.
     Field("BG_ROTATE_EVERY", "Rotation interval", "Look", kind="rotation", help="Such as 30m, 4h or 2d."),
     Field("BG_FIT", "Fit for new paintings", "Look", "fill", kind="panel", help="fill or whole"),
-    Field("BG_GRADIENT", "Gradient colors", "Look", "#20242e,#0b0d12", help="Top,bottom"),
-    Field("BLUR_RADIUS", "Blur radius", "Look", "60", kind="number", only="dashboard"),
+    Field(
+        "BG_GRADIENT",
+        "Gradient colors",
+        "Look",
+        "#20242e,#0b0d12",
+        help="Top and bottom color, e.g. #20242e,#0b0d12. Used for the gradient, and by cards when "
+        "there is no painting.",
+    ),
+    Field(
+        "BLUR_RADIUS",
+        "Blur radius",
+        "Look",
+        "60",
+        kind="number",
+        only="dashboard",
+        help="How soft the blurred background is. A higher number is blurrier.",
+    ),
     Field(
         "BLUR_BRIGHTNESS",
         "Blur brightness",
         "Look",
         "0.45",
         kind="number",
-        help="1 = unchanged",
+        help="How bright the blurred background is. 1 = unchanged, lower is darker.",
         only="dashboard",
     ),
-    Field("CANVAS_PADDING", "Margin (%)", "Look", "8", kind="number", only="dashboard"),
-    Field("CANVAS_SHADOW", "Drop shadow", "Look", "true", kind="bool", only="dashboard"),
-    Field("CANVAS_TEXTURE", "Canvas texture", "Look", "false", kind="bool", only="dashboard"),
-    Field("OUTPUT_SIZE", "Output size", "Look", "3840x2160", advanced=True),
-    Field("JPEG_QUALITY", "JPEG quality", "Look", "90", kind="number", advanced=True),
+    Field(
+        "CANVAS_PADDING",
+        "Margin (%)",
+        "Look",
+        "8",
+        kind="number",
+        only="dashboard",
+        help="Space around the dashboard, as a percentage of the screen.",
+    ),
+    Field(
+        "CANVAS_SHADOW",
+        "Drop shadow",
+        "Look",
+        "true",
+        kind="bool",
+        only="dashboard",
+        help="A shadow under the dashboard, so it stands out from the background.",
+    ),
+    Field(
+        "CANVAS_TEXTURE",
+        "Canvas texture",
+        "Look",
+        "false",
+        kind="bool",
+        only="dashboard",
+        help="A faint canvas grain over the dashboard, so it looks more like a painting.",
+    ),
+    Field(
+        "OUTPUT_SIZE",
+        "Output size",
+        "Look",
+        "3840x2160",
+        help="Size in pixels of the picture sent to the TV. 3840x2160 for a 4K Frame; the 32-inch "
+        "Frame is 1920x1080.",
+    ),
+    Field(
+        "JPEG_QUALITY",
+        "JPEG quality",
+        "Look",
+        "90",
+        kind="number",
+        help="Compression of the picture sent to the TV, up to 100. Higher is sharper and a bigger "
+        "file; 90 or more keeps full color detail.",
+    ),
     # Schedule
-    Field("INTERVAL_MIN", "Interval (min)", "Schedule", "10", kind="number"),
+    Field(
+        "INTERVAL_MIN",
+        "Interval (min)",
+        "Schedule",
+        "10",
+        kind="number",
+        help="How often, in minutes, the app checks your cards or dashboard. It only uploads if "
+        "something changed.",
+    ),
+    Field(
+        "MIN_UPLOAD_MIN",
+        "Minimum between uploads (min)",
+        "Schedule",
+        "0",
+        kind="number",
+        help="A change that comes sooner waits, then goes up with the latest values. 0 = no minimum. "
+        "Pushing to the Frame by hand does not wait.",
+    ),
     Field(
         "ACTIVE_HOURS",
         "Active hours",
         "Schedule",
         "06-23",
-        help="HH[:MM]-HH[:MM], may wrap midnight; 'always' disables it",
+        help="Hours when the app updates the TV by itself, e.g. 06-23 or 06:30-22:00, on the server's "
+        "clock. always = no limit. Pushing by hand works at any time.",
     ),
     Field(
         "DIFF_THRESHOLD",
@@ -222,10 +375,26 @@ FIELDS: tuple[Field, ...] = (
         "Schedule",
         "4",
         kind="number",
-        help="Minimum image change (0–256) that triggers an upload. 0 uploads every cycle.",
+        help="Cards upload when anything they show changes. For a dashboard this is the smallest "
+        "picture change (0–256) that counts. 0 uploads every cycle.",
     ),
-    Field("RETRIES", "Retries", "Schedule", "3", kind="number", advanced=True),
-    Field("DEBUG_IMAGES", "Keep debug images", "Schedule", "false", kind="bool", advanced=True),
+    Field(
+        "RETRIES",
+        "Retries",
+        "Schedule",
+        "3",
+        kind="number",
+        help="How many times to try drawing or uploading a picture before giving up.",
+    ),
+    Field(
+        "DEBUG_IMAGES",
+        "Keep debug images",
+        "Schedule",
+        "false",
+        kind="bool",
+        help="For troubleshooting: keeps the last screenshot and finished picture in the data folder, "
+        "under debug.",
+    ),
 )
 
 FIELD_MAP = {f.key: f for f in FIELDS}
@@ -385,6 +554,7 @@ class Settings:
 
     # Schedule / diff
     interval_min: int = 10
+    min_upload_min: int = 0
     active_hours: tuple[time, time] | None = None
     diff_threshold: int = 4
     retries: int = 3
@@ -574,6 +744,7 @@ class Settings:
             upload_timeout=_int(env, "UPLOAD_TIMEOUT", minimum=5),
             cleanup_unmanaged=_bool(env, "CLEANUP_UNMANAGED"),
             interval_min=_int(env, "INTERVAL_MIN", minimum=1),
+            min_upload_min=_int(env, "MIN_UPLOAD_MIN", minimum=0),
             active_hours=parse_active_hours(_str(env, "ACTIVE_HOURS")),
             diff_threshold=_int(env, "DIFF_THRESHOLD", minimum=0),
             retries=_int(env, "RETRIES", minimum=1),
