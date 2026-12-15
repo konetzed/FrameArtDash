@@ -43,14 +43,16 @@ async def test_real_transfer_address_is_left_alone(monkeypatch):
 @pytest.mark.parametrize(
     ("reply", "power", "error", "words"),
     [
-        (None, "on", FrameNotAllowed, "press Allow"),  # silent, as a TV showing the question is
-        ("ms.channel.timeOut", "on", FrameNotAllowed, "press Allow"),
+        (None, "on", FrameNotAllowed, "did not answer"),  # silent, as a TV showing the question is
+        ("ms.channel.timeOut", "on", FrameNotAllowed, "answered that it would not"),
         (None, "standby", FrameUnreachable, "not reachable"),
         (None, None, FrameUnreachable, "not reachable"),  # its status page does not answer either
         ("ms.channel.unauthorized", "on", FrameError, "refused this app"),
     ],
 )
-async def test_says_why_the_tv_did_not_let_the_app_in(tmp_path, monkeypatch, reply, power, error, words):
+async def test_says_why_the_tv_did_not_let_the_app_in(
+    tmp_path, monkeypatch, caplog, reply, power, error, words
+):
     """Against a real socket, so a library update that words or raises this differently shows up."""
 
     async def tv(socket):
@@ -73,6 +75,9 @@ async def test_says_why_the_tv_did_not_let_the_app_in(tmp_path, monkeypatch, rep
             async with frame_mod.connect(settings):
                 pass
     assert type(caught.value) is error
+    if error is FrameNotAllowed:
+        assert "did not let the app in" in caplog.text
+        assert "12345678" not in caplog.text  # the token
 
 
 async def test_a_tv_without_a_token_is_not_contacted(tmp_path, monkeypatch):

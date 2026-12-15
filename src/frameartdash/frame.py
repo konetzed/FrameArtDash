@@ -66,23 +66,31 @@ NOT_PAIRED = (
 # Seconds the TV has to answer when a connection is opened.
 OPEN_TIMEOUT = 10
 
-NOT_LET_IN = (
-    "The TV is on but did not let this app in. It may be waiting for you to press Allow. If this keeps "
-    "happening, open the TV tab under Settings, tick “Request a new token”, press “Start pairing” and "
-    "then press Allow on the TV."
+_FIX = (
+    "Press Allow if the TV shows the question. If this keeps happening, open the TV tab under Settings, "
+    "tick “Request a new token”, press “Start pairing” and then press Allow on the TV."
 )
+# The TV took the connection and then said nothing. That is how it looks while it shows the Allow
+# question, which it does when it no longer accepts the saved token (after a long power-off, say).
+NOT_ANSWERED = (
+    "The TV is on and took the connection but did not answer, as if it were waiting for Allow. " + _FIX
+)
+# The TV answered that it would not open the channel: no token, one it does not accept, or Allow refused.
+NOT_LET_IN = "The TV is on and answered that it would not let this app in. " + _FIX
 REFUSED = (
     "The TV refused this app. Allow FrameArtDash in the TV's device connection settings, or remove it "
     "there and use “Start pairing” on the TV tab."
 )
 
 
-def _not_let_in(error: Exception) -> bool:
-    """True when the TV took the connection but would not open the channel."""
+def _not_let_in(error: Exception) -> str | None:
+    """Why the TV took the connection but would not open the channel, as a message; None if it did not."""
     if isinstance(error, ChannelTimeoutError):
-        return True
+        return NOT_LET_IN
     # The library has no class of its own for a TV that stays silent; test_frame pins the wording.
-    return isinstance(error, ConnectionFailure) and "did not answer within" in str(error)
+    if isinstance(error, ConnectionFailure) and "did not answer within" in str(error):
+        return NOT_ANSWERED
+    return None
 
 
 class Frame:
@@ -267,8 +275,10 @@ async def connect(settings: Settings):
         except UnauthorizedError as e:
             raise FrameError(REFUSED) from e
         except (OSError, TimeoutError, ConnectionFailure) as e:
-            if _not_let_in(e) and await frame.is_on():
-                raise FrameNotAllowed(NOT_LET_IN) from e
+            if (why := _not_let_in(e)) and await frame.is_on():
+                # Only what the library's two messages say, never the TV's reply, which can hold a token.
+                log.warning("The TV is on but did not let the app in (%s)", type(e).__name__)
+                raise FrameNotAllowed(why) from e
             raise FrameUnreachable(f"{settings.frame_host} not reachable ({e})") from e
         yield frame
     finally:
