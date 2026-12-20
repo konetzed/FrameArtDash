@@ -117,6 +117,7 @@ class Service:
         self._ha_failed_at: datetime | None = None
         self._ha_retry = False  # the last cycle found it in trouble, so look again soon
         self._look_again_task: asyncio.Task | None = None
+        self.ha_status: dict | None = None  # what the last look at Home Assistant for the TV found
         self._upload_wait = 0.0  # seconds the last cycle was held back by MIN_UPLOAD_MIN
         self.frame_factory = frame_factory
         self.clock = clock
@@ -464,6 +465,12 @@ class Service:
 
         if self._look_again_task is None or self._look_again_task.done():
             self._look_again_task = self._background(later())
+            soon = self.clock() + timedelta(seconds=HA_RETRY_S)
+            self.next_run = min(self.next_run or soon, soon)
+
+    def _saw_ha(self, state: str, reason: str = "") -> None:
+        checked = self.clock().astimezone().isoformat(timespec="seconds")
+        self.ha_status = {"state": state, "reason": reason, "checked": checked}
 
     def _count_trouble(self, trouble: HATrouble) -> int:
         """How many checks in a row have found Home Assistant in trouble, this one included."""
@@ -473,6 +480,7 @@ class Service:
         self._ha_failures += 1
         self._ha_failed_at = now
         self._ha_retry = True
+        self._saw_ha(trouble.kind, str(trouble))
         log.warning("Home Assistant trouble, check %d: %s", self._ha_failures, trouble)
         return self._ha_failures
 
@@ -485,8 +493,11 @@ class Service:
         layout = self._card_layout(s, self.cards_wanted())
         try:
             html, tz = await retry(lambda: self.card_page(s, layout), s.retries, "Load cards")
-        except HATrouble:
+        except HATrouble as trouble:
+            self._saw_ha(trouble.kind, str(trouble))
             return None
+        if layout["cards"]:
+            self._saw_ha("ok")
         return page_fingerprint(html, tz) == state.last_page
 
     def _seconds_to_wait(self, state: State) -> float:
@@ -515,6 +526,10 @@ class Service:
             try:
                 rendered = await self._render_and_compose(state, force=force, cards=cards, gate=True)
                 self._ha_failures = 0
+                if s.layout == "cards" and cards:
+                    self._saw_ha("ok")
+                elif self.ha_status and self.ha_status["state"] != "ok":
+                    self.ha_status = None  # no cards asked for, so nothing says how it is now
             except HATrouble as trouble:
                 count = self._count_trouble(trouble)
                 if not force and count <= HA_GRACE:

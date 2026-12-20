@@ -62,8 +62,9 @@ async def build(
             raise HATrouble(str(e) or "Home Assistant did not answer in time") from e
     background = await asyncio.to_thread(background_css, settings, inline)  # may frame a painting
     page = build_page(layout, data, background, inline, edit), tz
-    if check and (reason := ha_trouble(ha_state, layout, data)):
-        raise HATrouble(reason, page)
+    if check and (found := ha_trouble(ha_state, layout, data)):
+        kind, reason = found
+        raise HATrouble(reason, page, kind)
     return page
 
 

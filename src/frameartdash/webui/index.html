@@ -32,6 +32,9 @@
   .brand small { font:11px var(--sans); color:var(--muted); letter-spacing:.14em; text-transform:uppercase; margin-left:4px; }
   .spacer { flex:1; }
   .pill { display:inline-flex; align-items:center; gap:8px; padding:5px 12px; border:1px solid var(--line2); border-radius:999px; font-size:13px; color:var(--muted); white-space:nowrap; }
+  .pill[hidden] { display:none; }
+  .pill.ha-warn { color:var(--warn); border-color:rgba(214,178,94,.4); }
+  .pill.ha-bad { color:var(--bad); border-color:rgba(217,130,107,.45); }
   .dot { width:8px; height:8px; border-radius:50%; background:var(--faint); flex:none; }
   .dot.ok { background:var(--ok); } .dot.warn { background:var(--warn); } .dot.bad { background:var(--bad); }
   .dot.busy { background:var(--gold); animation:pulse 1.2s infinite; }
@@ -197,6 +200,7 @@
     </div>
     <div class="spacer"></div>
     <span class="pill test" id="testPill">Test mode · TV not contacted</span>
+    <span class="pill hide-sm" id="haPill" hidden><span class="dot" id="haDot"></span><span id="haText"></span></span>
     <span class="pill hide-sm" id="nextPill"><span class="dot" id="loopDot"></span><span id="nextText">…</span></span>
     <form method="post" action="/logout"><button class="btn ghost small" type="submit">Sign out</button></form>
   </div>
@@ -329,6 +333,26 @@ function zoom(src) { $("zoomImg").src = src; $("zoom").showModal(); }
 $("zoom").addEventListener("click", () => $("zoom").close());
 
 // -- status ------------------------------------------------------------------
+// Home Assistant as of the last check for the TV; counts down to the next one while it is in trouble.
+let haRetryAt = null;
+const HA_WORDS = { unreachable: "HA unreachable", starting: "HA starting", not_ready: "HA not ready" };
+function drawHa() {
+  const ha = status.ha;
+  $("haPill").hidden = !ha;
+  if (!ha) return;
+  const ok = ha.state === "ok";
+  const tone = ok ? "ok" : ha.warning ? "bad" : "warn";
+  let text = ok ? "HA connected" : HA_WORDS[ha.state] || "HA not ready";
+  if (!ok && haRetryAt) {
+    const left = Math.ceil((haRetryAt - Date.now()) / 1000);
+    text += left > 0 && !status.busy
+      ? ` · retry in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` : " · checking…";
+  }
+  $("haPill").className = "pill hide-sm" + (ok ? "" : " ha-" + tone);
+  $("haDot").className = "dot " + tone;
+  $("haText").textContent = text;
+  $("haPill").title = `Checked ${fmtTime(ha.checked)}` + (ha.reason ? `\n${ha.reason}` : "");
+}
 async function loadStatus() {
   try { status = await api("/api/status"); } catch { return; }
   $("version").textContent = "v" + status.version;
@@ -339,6 +363,8 @@ async function loadStatus() {
   $("nextText").textContent = status.busy ? "Working…" : status.next_run
     ? "Next run " + new Date(status.next_run).toLocaleTimeString([], { timeStyle: "short" }) : "Idle";
   for (const b of ["refreshBtn", "previewBtn"]) $(b).disabled = status.busy;
+  haRetryAt = status.ha?.retry_in == null ? null : Date.now() + status.ha.retry_in * 1000;
+  drawHa();
 
   $("testPill").classList.toggle("show", !!status.dry_run);
   const cards = status.layout === "cards";
@@ -1295,6 +1321,7 @@ loadSettings();
 loadKeys();
 loadLogs();
 setInterval(loadStatus, 4000);
+setInterval(() => status && drawHa(), 1000);
 setInterval(loadLogs, 6000);
 </script>
 </body>

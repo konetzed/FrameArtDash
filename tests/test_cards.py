@@ -441,6 +441,7 @@ async def test_says_when_home_assistant_cannot_fill_the_cards():
         with pytest.raises(HATrouble, match=why) as raised:
             await _build(layout, ha, check=True)
         assert raised.value.page  # a preview can still show it
+        assert raised.value.kind == ("starting" if why == "starting up" else "not_ready")
     with pytest.raises(HATrouble, match="not reachable") as raised:
         await _build(layout, _HA(down=True), check=True)
     assert raised.value.page is None

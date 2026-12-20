@@ -33,11 +33,15 @@ class HAError(RuntimeError):
 
 class HATrouble(HAError):
     """Home Assistant cannot be trusted to fill the cards right now. ``page`` is the card page as
-    far as it could be built, as (html, time zone), or None."""
+    far as it could be built, as (html, time zone), or None. ``kind`` is unreachable, starting or
+    not_ready."""
 
-    def __init__(self, reason: str, page: tuple[str, str | None] | None = None) -> None:
+    def __init__(
+        self, reason: str, page: tuple[str, str | None] | None = None, kind: str = "unreachable"
+    ) -> None:
         super().__init__(reason)
         self.page = page
+        self.kind = kind
 
 
 class HAClient:

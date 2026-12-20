@@ -57,17 +57,17 @@ def card_entities(layout: dict) -> set[str]:
     return found
 
 
-def ha_trouble(ha_state: str | None, layout: dict, data: CardData) -> str | None:
-    """Why the cards cannot be trusted right now, e.g. while Home Assistant restarts."""
+def ha_trouble(ha_state: str | None, layout: dict, data: CardData) -> tuple[str, str] | None:
+    """(kind, reason) why the cards cannot be trusted right now, e.g. while Home Assistant restarts."""
     if ha_state not in (None, "RUNNING"):
-        return "Home Assistant is starting up or shutting down"
+        return "starting", "Home Assistant is starting up or shutting down"
     if any(m.startswith("Home Assistant not reachable") for m in data.errors.values()):
-        return "Home Assistant stopped answering"
+        return "unreachable", "Home Assistant stopped answering"
     used = card_entities(layout)
     gone = [e for e in used if (data.states.get(e) or {}).get("state") in (None, "unavailable")]
     # One or two dead sensors are normal; most of them at once is not.
     if len(gone) >= 2 and len(gone) * 2 > len(used):
-        return f"{len(gone)} of the {len(used)} entities on the cards are unavailable"
+        return "not_ready", f"{len(gone)} of the {len(used)} entities on the cards are unavailable"
     return None
 
 

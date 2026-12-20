@@ -1,5 +1,6 @@
 import io
 import json
+from datetime import timedelta
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -266,3 +267,16 @@ async def test_cards_show_and_hide_by_key(client):
     assert (await client.post("/cards/hide", headers=key)).status == 202
     assert client.service.cards_until() is None
     assert (await (await client.get("/api/status")).json())["cards_until"] is None
+
+
+async def test_status_says_what_home_assistant_was_like(client):
+    await login(client)
+    assert (await (await client.get("/api/status")).json())["ha"] is None  # not looked yet
+    await client.put("/api/settings", json={"values": {"LAYOUT": "cards"}})
+    service = client.service
+    service.ha_status = {"state": "starting", "reason": "r", "checked": "2026-01-01T12:00:00+00:00"}
+    service.next_run = service.clock() + timedelta(seconds=90)
+    ha = (await (await client.get("/api/status")).json())["ha"]
+    assert ha["state"] == "starting" and 85 <= ha["retry_in"] <= 90 and ha["warning"] is False
+    service.ha_status["state"] = "ok"
+    assert (await (await client.get("/api/status")).json())["ha"]["retry_in"] is None

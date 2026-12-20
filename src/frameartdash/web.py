@@ -217,6 +217,12 @@ async def status(request: web.Request) -> web.Response:
     state = service.store.load()
     s = service.settings
     until = service.cards_until() if service.on_demand else None
+    ha = None
+    if s.layout == "cards" and service.ha_status:
+        retry = None
+        if service.ha_status["state"] != "ok" and service.next_run:
+            retry = max(0, int((service.next_run - service.clock()).total_seconds()))
+        ha = {**service.ha_status, "warning": state.ha_warning, "retry_in": retry}
     return web.json_response(
         {
             "version": __version__,
@@ -237,6 +243,7 @@ async def status(request: web.Request) -> web.Response:
             "dry_run": s.dry_run,
             "layout": s.layout,
             "cards_until": until and until.isoformat(timespec="seconds"),
+            "ha": ha,
             "pairing": request.app[WEBSTATE]["pairing"],
             "api_key_hint": request.app[AUTH].api_key_hint,
         }

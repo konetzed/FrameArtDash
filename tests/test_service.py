@@ -726,3 +726,37 @@ async def test_a_push_by_hand_during_trouble_schedules_another_look(tmp_path, mo
     down[0] = False
     assert (await svc.run_cycle()).status == "uploaded"
     assert shots[-1] == "<p>cards</p>"
+
+
+async def test_remembers_what_home_assistant_was_like(tmp_path):
+    fake, now = FakeFrame(), [datetime(2026, 1, 1, 12)]
+    svc, down, _ = _flaky(tmp_path, fake, now)
+    svc.settings.cards_file.parent.mkdir(parents=True, exist_ok=True)
+    svc.settings.cards_file.write_text('{"version": 1, "cards": [{"id": "a", "type": "text"}]}')
+    assert svc.ha_status is None
+    await svc.run_cycle()
+    assert svc.ha_status["state"] == "ok"
+    down[0] = True
+    await svc.run_cycle()
+    assert svc.ha_status["state"] == "unreachable" and "starting up" in svc.ha_status["reason"]
+    down[0] = False
+    await svc.run_cycle()
+    assert svc.ha_status["state"] == "ok" and svc.ha_status["reason"] == ""
+
+
+async def test_next_run_is_the_retry_after_a_push_by_hand(tmp_path):
+    fake, now = FakeFrame(), [datetime(2026, 1, 1, 12)]
+    svc, down, _ = _flaky(tmp_path, fake, now)
+    svc.next_run = now[0] + timedelta(minutes=30)
+    down[0] = True
+    await svc.run_cycle(force=True)
+    assert svc.next_run == now[0] + timedelta(seconds=service_mod.HA_RETRY_S)
+    svc._look_again_task.cancel()
+
+
+async def test_forgets_old_trouble_while_no_cards_are_shown(tmp_path):
+    fake, now = FakeFrame(), [datetime(2026, 1, 1, 12)]
+    svc, _down, _ = _flaky(tmp_path, fake, now, CARDS_ON_DEMAND="true")
+    svc._saw_ha("unreachable", "r")
+    await svc.run_cycle(force=True)
+    assert svc.ha_status is None
