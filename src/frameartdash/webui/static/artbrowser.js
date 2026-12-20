@@ -39,7 +39,18 @@ const ArtBrowser = (() => {
     $("abQuery").value = S.query;
     $("abForm").onsubmit = (e) => { e.preventDefault(); S.query = $("abQuery").value.trim(); search(true); };
     $("abMore").onclick = () => search(false);
-    $("abFolder").onchange = () => (S.folder = $("abFolder").value);
+    $("abFolder").onchange = async () => {
+      if (!$("abFolder").selectedOptions[0]?.dataset.new) { S.folder = $("abFolder").value; return; }
+      const name = prompt("Name of the new folder")?.trim().replace(/\s+/g, " ");
+      if (name) {
+        try {
+          await api("/api/v1/folders", jsonBody("POST", { name }));
+          S.folder = name;
+          await loadArt();  // the folder lists on the other page follow
+        } catch (e) { $("abMsg").textContent = e.message; $("abMsg").className = "msg bad"; }
+      }
+      chips();
+    };
     $("browseBox").onclick = click;
   }
 
@@ -49,7 +60,9 @@ const ArtBrowser = (() => {
       on.map((s) => `<button type="button" class="chip-btn ${S.chosen.has(s.id) ? "on" : ""}" data-src="${esc(s.id)}">${esc(s.name)}</button>`).join("");
     $("abSubjects").innerHTML = SUBJECTS.map(([k, label]) =>
       `<button type="button" class="chip-btn ${S.subject === k ? "on" : ""}" data-subject="${esc(k)}">${esc(label)}</button>`).join("");
-    $("abFolder").innerHTML = (typeof art !== "undefined" && art) ? folderOptions(S.folder) : `<option value="">No folder</option>`;
+    $("abFolder").innerHTML = (typeof art !== "undefined" && art)
+      ? folderOptions(S.folder) + `<option value="" data-new="1">+ New folder…</option>`
+      : `<option value="">No folder</option>`;
   }
 
   function daily() {
