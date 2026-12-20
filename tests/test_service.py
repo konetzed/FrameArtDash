@@ -711,3 +711,17 @@ async def test_loop_looks_again_soon_after_trouble(tmp_path, monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         await svc.run_forever()
     assert waits[-1] == service_mod.HA_RETRY_S
+
+
+async def test_a_push_by_hand_during_trouble_schedules_another_look(tmp_path, monkeypatch):
+    fake, now = FakeFrame(), [datetime(2026, 1, 1, 12)]
+    svc, down, shots = _flaky(tmp_path, fake, now)
+    monkeypatch.setattr(service_mod, "HA_RETRY_S", 0.01)
+    down[0] = True
+    result = await svc.run_cycle(force=True)  # asked for by hand: the warning at once
+    assert result.status == "uploaded" and shots == ["<p>warning</p>"]
+    await asyncio.wait_for(svc._wake.wait(), timeout=2)  # the loop is told to look again
+
+    down[0] = False
+    assert (await svc.run_cycle()).status == "uploaded"
+    assert shots[-1] == "<p>cards</p>"

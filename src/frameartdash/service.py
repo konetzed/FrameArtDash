@@ -116,6 +116,7 @@ class Service:
         self._ha_failures = 0  # checks in a row that found Home Assistant in trouble
         self._ha_failed_at: datetime | None = None
         self._ha_retry = False  # the last cycle found it in trouble, so look again soon
+        self._look_again_task: asyncio.Task | None = None
         self._upload_wait = 0.0  # seconds the last cycle was held back by MIN_UPLOAD_MIN
         self.frame_factory = frame_factory
         self.clock = clock
@@ -384,6 +385,8 @@ class Service:
                 log.error("Cycle failed: %s", e, exc_info=log.isEnabledFor(logging.DEBUG))
                 result = CycleResult("error", reason=str(e) or type(e).__name__)
             self.last_result = result
+            if force and self._ha_retry:  # the loop did not run this one, so it does not know
+                self._look_again_soon()
             if result.status in ("uploaded", "unchanged", "rendered"):
                 self.last_success = result.finished
             if result.status != "error":
@@ -451,6 +454,16 @@ class Service:
             state.last_hash = state.last_page = None  # as apply_settings left it
             self.preview_pending = True
         self.store.save(state)
+
+    def _look_again_soon(self) -> None:
+        """Wake the loop after HA_RETRY_S, so the cards do not wait for the next interval."""
+
+        async def later() -> None:
+            await asyncio.sleep(HA_RETRY_S)
+            self._wake.set()
+
+        if self._look_again_task is None or self._look_again_task.done():
+            self._look_again_task = self._background(later())
 
     def _count_trouble(self, trouble: HATrouble) -> int:
         """How many checks in a row have found Home Assistant in trouble, this one included."""
