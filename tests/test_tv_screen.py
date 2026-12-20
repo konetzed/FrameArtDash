@@ -171,14 +171,14 @@ async def test_a_tv_waiting_for_allow_says_so_in_the_box_and_in_the_last_run(tmp
 
     @asynccontextmanager
     async def factory(settings):
-        raise frame_mod.FrameNotAllowed(frame_mod.NOT_LET_IN)
+        raise frame_mod.FrameNotAllowed(frame_mod.NOT_ANSWERED)
         yield
 
     service = Service(store.load(), frame_factory=factory)
     service.preview_pending = False
-    assert await service.tv_screen() == {"status": "not_allowed", "error": frame_mod.NOT_LET_IN}
+    assert await service.tv_screen() == {"status": "not_allowed", "error": frame_mod.NOT_ANSWERED}
     result = await service.run_cycle(force=True)
-    assert (result.status, result.reason) == ("skipped", frame_mod.NOT_LET_IN)
+    assert (result.status, result.reason) == ("skipped", frame_mod.NOT_ANSWERED)
 
 
 async def test_reading_the_tv_waits_for_an_upload(tmp_path, monkeypatch):
