@@ -266,6 +266,15 @@ CARD_TYPES: tuple[CardType, ...] = (
         "Solar, grid, battery and home at a glance",
     ),
     CardType(
+        "ha_warning",
+        "Connection warning",
+        "lan-disconnect",
+        "Home",
+        (24, 8),
+        (Opt("text", "Text", "text", "Can't reach Home Assistant"),),
+        "Only on the picture while Home Assistant is down; place it where you want the warning",
+    ),
+    CardType(
         "calendar",
         "Calendar",
         "calendar-month-outline",

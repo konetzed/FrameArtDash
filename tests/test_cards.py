@@ -7,12 +7,14 @@ from aiohttp.test_utils import TestServer
 from fake_ha import DEMO_LAYOUT, NOW, FakeHA
 from fake_ha_server import TOKEN, build as build_fake_ha
 
+from frameartdash.cards import page
 from frameartdash.cards.data import CardData, collect, visible, window_end
 from frameartdash.cards.html import RENDERERS, build_page
 from frameartdash.cards.i18n import Locale
 from frameartdash.cards.schema import CARD_TYPES, TYPES
 from frameartdash.cards.store import LayoutError, LayoutStore, normalize
-from frameartdash.ha import HAClient, HAError
+from frameartdash.config import Settings
+from frameartdash.ha import HAClient, HAError, HATrouble
 
 
 def test_every_type_has_a_renderer():
@@ -392,3 +394,61 @@ def test_calendar_hides_itself_when_empty():
     assert "Birthdays" in build_page(layout, data, "#000", inline_assets=False, edit=True)
     data.errors["bday"] = "HA down"  # a failed fetch stays visible
     assert "HA down" in build_page(layout, data, "#000", inline_assets=False)
+
+
+class _HA(FakeHA):
+    """A fake Home Assistant in a chosen condition."""
+
+    def __init__(self, state="RUNNING", missing=(), down=False):
+        super().__init__()
+        self.ha_state, self.missing, self.down = state, set(missing), down
+
+    async def config(self):
+        return {"state": self.ha_state}
+
+    async def states(self):
+        if self.down:
+            raise HAError("Home Assistant not reachable: test")
+        return {k: v for k, v in (await super().states()).items() if k not in self.missing}
+
+
+async def _build(layout, ha, **kwargs):
+    settings = Settings.from_env({"LAYOUT": "cards", "STYLE": "gradient", "TIME_ZONE": "UTC"})
+    return await page.build(settings, layout, inline=False, client=lambda *_: ha, **kwargs)
+
+
+def _three_values():
+    cards = [
+        {"id": n, "type": "value", "options": {"entity": f"sensor.{n}"}} for n in ("one", "two", "three")
+    ]
+    cards.append({"id": "warn", "type": "ha_warning", "options": {"text": "No house data"}})
+    return normalize({"version": 1, "cards": cards})
+
+
+async def test_says_when_home_assistant_cannot_fill_the_cards():
+    layout = _three_values()
+    gone = ("sensor.one", "sensor.two", "sensor.three")
+
+    class Known(_HA):
+        async def states(self):
+            rows = {e: {"entity_id": e, "state": "1", "attributes": {}} for e in gone}
+            return {k: v for k, v in rows.items() if k not in self.missing}
+
+    html, _ = await _build(layout, Known(), check=True)
+    assert "No house data" not in html
+    await _build(layout, Known(missing=gone[:1]), check=True)  # one dead sensor is normal
+    for ha, why in ((Known(state="STARTING"), "starting up"), (Known(missing=gone[:2]), "2 of the 3")):
+        with pytest.raises(HATrouble, match=why) as raised:
+            await _build(layout, ha, check=True)
+        assert raised.value.page  # a preview can still show it
+    with pytest.raises(HATrouble, match="not reachable") as raised:
+        await _build(layout, _HA(down=True), check=True)
+    assert raised.value.page is None
+
+
+async def test_connection_warning_page_needs_no_home_assistant():
+    settings = Settings.from_env({"LAYOUT": "cards", "STYLE": "gradient", "TIME_ZONE": "UTC"})
+    html, _ = await page.build_warning(settings, _three_values(), inline=False)
+    assert "No house data" in html and 'data-card="one"' not in html
+    html, _ = await page.build_warning(settings, normalize({"version": 1, "cards": []}), inline=False)
+    assert "Can&#x27;t reach Home Assistant" in html and "left:74" in html

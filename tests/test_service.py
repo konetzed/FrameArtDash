@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw
 
 from frameartdash import frame as frame_mod, service as service_mod
 from frameartdash.config import Settings
+from frameartdash.ha import HATrouble
 from frameartdash.service import Service
 
 
@@ -615,3 +616,98 @@ async def test_cards_always_show_without_on_demand(tmp_path):
     svc, pages = _on_demand(tmp_path, fake, now, CARDS_ON_DEMAND="false")
     assert (await svc.run_cycle()).status == "uploaded"
     assert pages[-1] == (1, 30)
+
+
+def _flaky(tmp_path, fake, now, **env):
+    """A cards service whose Home Assistant is in trouble while ``down[0]`` is set."""
+    settings = Settings.from_env(
+        {
+            "LAYOUT": "cards",
+            "HA_URL": "http://ha",
+            "HA_TOKEN": "t",
+            "FRAME_HOST": "tv",
+            "DATA_DIR": str(tmp_path),
+            "RETRIES": "1",
+            **env,
+        }
+    )
+    down, shots = [False], []
+
+    async def card_page(_settings, layout):
+        if down[0]:
+            raise HATrouble("Home Assistant is starting up")
+        return "<p>cards</p>", None
+
+    async def warning_page(_settings, layout):
+        return "<p>warning</p>", None
+
+    async def card_renderer(_settings, html, timezone_id):
+        shots.append(html)
+        return _png(html)
+
+    @asynccontextmanager
+    async def factory(_settings):
+        yield fake
+
+    svc = Service(
+        settings,
+        frame_factory=factory,
+        clock=lambda: now[0],
+        card_renderer=card_renderer,
+        card_page=card_page,
+        warning_page=warning_page,
+    )
+    svc.preview_pending = False
+    return svc, down, shots
+
+
+async def test_keeps_the_picture_then_warns_then_recovers(tmp_path):
+    fake, now = FakeFrame(), [datetime(2026, 1, 1, 12)]
+    svc, down, shots = _flaky(tmp_path, fake, now, MIN_UPLOAD_MIN="60")
+    assert (await svc.run_cycle()).status == "uploaded"
+
+    down[0] = True
+    for check in (1, 2):
+        now[0] += timedelta(minutes=3)  # inside the minimum, which does not hide the trouble
+        result = await svc.run_cycle()
+        assert result.status == "skipped" and f"check {check} of 2" in result.reason
+    assert shots == ["<p>cards</p>"]  # nothing drawn from a restarting Home Assistant
+
+    now[0] += timedelta(minutes=3)
+    result = await svc.run_cycle()
+    assert result.status == "uploaded" and "connection warning" in result.reason
+    assert shots[-1] == "<p>warning</p>" and svc.store.load().ha_warning is True
+    now[0] += timedelta(minutes=3)
+    assert (await svc.run_cycle()).status == "unchanged"
+
+    down[0] = False
+    result = await svc.run_cycle()  # the cards come back without waiting for MIN_UPLOAD_MIN
+    assert result.status == "uploaded" and result.reason == ""
+    assert shots[-1] == "<p>cards</p>" and svc.store.load().ha_warning is False
+
+
+async def test_old_trouble_does_not_count(tmp_path):
+    fake, now = FakeFrame(), [datetime(2026, 1, 1, 8)]
+    svc, down, _ = _flaky(tmp_path, fake, now)
+    down[0] = True
+    await svc.run_cycle()
+    await svc.run_cycle()
+    now[0] += timedelta(hours=2)
+    assert "check 1 of 2" in (await svc.run_cycle()).reason
+
+
+async def test_loop_looks_again_soon_after_trouble(tmp_path, monkeypatch):
+    fake, now = FakeFrame(), [datetime(2026, 1, 1, 12)]
+    svc, down, _ = _flaky(tmp_path, fake, now, INTERVAL_MIN="30")
+    down[0] = True
+    waits = []
+
+    async def wait_for(awaitable, timeout):
+        awaitable.close()
+        waits.append(timeout)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(service_mod.asyncio, "wait_for", wait_for)
+    with pytest.raises(asyncio.CancelledError):
+        await svc.run_forever()
+    assert waits[-1] == service_mod.HA_RETRY_S

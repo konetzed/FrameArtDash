@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from frameartdash.cards.i18n import Locale
+from frameartdash.cards.schema import TYPES
 from frameartdash.ha import HAClient, HAError
 
 log = logging.getLogger(__name__)
@@ -25,6 +26,7 @@ class CardData:
     todos: dict[str, list] = field(default_factory=dict)
     images: dict[str, str] = field(default_factory=dict)  # entity id → data URI
     errors: dict[str, str] = field(default_factory=dict)  # card id → message
+    ha_down: bool = False  # draw the connection warning
 
     def state(self, entity_id: str) -> dict | None:
         return self.states.get(entity_id) if entity_id else None
@@ -40,6 +42,33 @@ def visible(card: dict, states: dict[str, dict]) -> bool:
     negate = wanted.startswith("!")
     values = {v.strip() for v in wanted.lstrip("!").split(",") if v.strip()}
     return (state not in values) if negate else (state in values)
+
+
+def card_entities(layout: dict) -> set[str]:
+    """The entities the cards show. Visibility conditions and exclusions do not count."""
+    found: set[str] = set()
+    for card in layout["cards"]:
+        for opt in TYPES[card["type"]].options:
+            value = card["options"].get(opt.key)
+            if opt.kind == "entity" and value:
+                found.add(value)
+            elif opt.kind == "entities" and opt.key != "exclude":
+                found.update(value or [])
+    return found
+
+
+def ha_trouble(ha_state: str | None, layout: dict, data: CardData) -> str | None:
+    """Why the cards cannot be trusted right now, e.g. while Home Assistant restarts."""
+    if ha_state not in (None, "RUNNING"):
+        return "Home Assistant is starting up or shutting down"
+    if any(m.startswith("Home Assistant not reachable") for m in data.errors.values()):
+        return "Home Assistant stopped answering"
+    used = card_entities(layout)
+    gone = [e for e in used if (data.states.get(e) or {}).get("state") in (None, "unavailable")]
+    # One or two dead sensors are normal; most of them at once is not.
+    if len(gone) >= 2 and len(gone) * 2 > len(used):
+        return f"{len(gone)} of the {len(used)} entities on the cards are unavailable"
+    return None
 
 
 def _trackers(eid: str, states: dict[str, dict]) -> list[str]:

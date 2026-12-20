@@ -778,6 +778,11 @@ def card_sun(card, o, data: CardData) -> str:
     )
 
 
+def card_ha_warning(card, o, data: CardData) -> str:
+    text = escape(o.get("text") or "Can't reach Home Assistant")
+    return f'<div class="head">{icon("lan-disconnect")}<span>{text}</span></div>'
+
+
 RENDERERS = {
     "clock": card_clock,
     "date": card_date,
@@ -793,6 +798,7 @@ RENDERERS = {
     "weather": card_weather,
     "energy": card_energy,
     "calendar": card_calendar,
+    "ha_warning": card_ha_warning,
     "todo": card_todo,
     "persons": card_persons,
     "media": card_media,
@@ -837,7 +843,10 @@ def render_card(card: dict, data: CardData, default_style: str, edit: bool) -> s
 
 
 def _nothing_to_show(card: dict, data: CardData) -> bool:
-    """A calendar set to hide itself that has no events. A failed fetch stays visible."""
+    """A connection warning with nothing wrong, or a calendar set to hide itself that has no
+    events (a failed fetch stays visible)."""
+    if card["type"] == "ha_warning":
+        return not data.ha_down
     return (
         card["type"] == "calendar"
         and bool(card["options"].get("hide_if_empty"))

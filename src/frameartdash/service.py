@@ -19,6 +19,7 @@ from frameartdash.backgrounds import Backgrounds
 from frameartdash.cards.store import LayoutStore
 from frameartdash.config import Settings, in_window
 from frameartdash.files import atomic_write
+from frameartdash.ha import HATrouble
 from frameartdash.history import History
 from frameartdash.state import State, StateStore
 
@@ -32,7 +33,13 @@ CardRenderer = Callable[[Settings, str, str | None], Awaitable[bytes]]
 async def build_card_page(settings: Settings, layout: dict) -> tuple[str, str | None]:
     from frameartdash.cards import page
 
-    return await page.build(settings, layout, inline=True)
+    return await page.build(settings, layout, inline=True, check=True)
+
+
+async def build_warning_page(settings: Settings, layout: dict) -> tuple[str, str | None]:
+    from frameartdash.cards import page
+
+    return await page.build_warning(settings, layout, inline=True)
 
 
 def page_fingerprint(html: str, timezone_id: str | None) -> str:
@@ -53,6 +60,10 @@ ART_CONFIRM_S = 20.0
 ART_RETRY_S = 2.0
 # tv_screen(): how long one change and read of the TV's settings may take.
 SCREEN_SESSION_S = 30.0
+# While Home Assistant cannot fill the cards (a restart, say), the picture on the TV is kept for this
+# many checks, then replaced by the painting with a warning; and how soon the next check comes.
+HA_GRACE = 2
+HA_RETRY_S = 180.0
 # How long the web page waits for a picture that is on its way to the TV before giving up.
 TV_TURN_S = 60.0
 
@@ -95,11 +106,16 @@ class Service:
         clock: Callable[[], datetime] = datetime.now,
         card_renderer: CardRenderer = render_mod.render_html,
         card_page: CardPage = build_card_page,
+        warning_page: CardPage = build_warning_page,
     ) -> None:
         self.settings = settings
         self.renderer = renderer
         self.card_renderer = card_renderer
         self.card_page = card_page
+        self.warning_page = warning_page
+        self._ha_failures = 0  # checks in a row that found Home Assistant in trouble
+        self._ha_failed_at: datetime | None = None
+        self._ha_retry = False  # the last cycle found it in trouble, so look again soon
         self._upload_wait = 0.0  # seconds the last cycle was held back by MIN_UPLOAD_MIN
         self.frame_factory = frame_factory
         self.clock = clock
@@ -147,7 +163,12 @@ class Service:
         async with self.lock:
             if settings.layout == "cards":
                 layout = layout or LayoutStore(settings.cards_file).load()
-                html, tz = await self.card_page(settings, layout)
+                try:
+                    html, tz = await self.card_page(settings, layout)
+                except HATrouble as trouble:
+                    if not trouble.page:
+                        raise
+                    html, tz = trouble.page  # a preview shows things as they are
                 shot = compose.load(await self.card_renderer(settings, html, tz))
                 return shot if shot.size == settings.output_size else shot.resize(settings.output_size)
             shot = compose.load(await self.renderer(settings))
@@ -356,6 +377,7 @@ class Service:
             except OSError as e:
                 log.warning("Could not tidy the trash: %s", e)
             self._show_queued = False  # from here on the settings are being read
+            self._ha_retry = False
             try:
                 result = await self._cycle(force=force, upload=upload)
             except Exception as e:
@@ -385,14 +407,19 @@ class Service:
             return CycleResult("rendered", reason="test mode, TV not contacted")
 
         # Cards that were just asked for, or whose time is up, do not wait.
-        due = self.on_demand and self.cards_wanted() != state.cards_on_screen
+        # Nor do they while the warning is up, so the cards come back as soon as they can.
+        due = state.ha_warning or (self.on_demand and self.cards_wanted() != state.cards_on_screen)
         hold = not force and not due
         if not s.frame_host:
             result = CycleResult("skipped", reason="no TV IP address configured")
         elif hold and not in_window(s.active_hours, self.clock().time()):
             result = CycleResult("skipped", reason="outside active hours")
-        elif hold and (wait := self._seconds_to_wait(state)):
-            if await self._cards_unchanged(state):
+        elif (
+            hold
+            and (wait := self._seconds_to_wait(state))
+            and (same := await self._cards_unchanged(state)) is not None  # trouble does not wait
+        ):
+            if same:
                 result = CycleResult("unchanged", reason="nothing on the cards changed")
             else:
                 self._upload_wait = wait
@@ -406,9 +433,12 @@ class Service:
             except frame_mod.FrameUnreachable as e:
                 result = CycleResult("skipped", reason=str(e))
 
-        if result.status == "skipped" and self.preview_pending:
-            await self._render_and_compose(state, force=True)
-            result.reason += "; preview rendered"
+        if result.status == "skipped" and self.preview_pending and not self._ha_retry:
+            try:
+                await self._render_and_compose(state, force=True)
+                result.reason += "; preview rendered"
+            except HATrouble as trouble:
+                log.warning("No preview: %s", trouble)
         return result
 
     def _load_state(self) -> State:
@@ -422,13 +452,28 @@ class Service:
             self.preview_pending = True
         self.store.save(state)
 
-    async def _cards_unchanged(self, state: State) -> bool:
-        """Whether there is nothing to wait for: the cards say what the TV already shows."""
+    def _count_trouble(self, trouble: HATrouble) -> int:
+        """How many checks in a row have found Home Assistant in trouble, this one included."""
+        now = self.clock()
+        if self._ha_failed_at and now - self._ha_failed_at > timedelta(seconds=4 * HA_RETRY_S):
+            self._ha_failures = 0  # too long ago to be the same outage
+        self._ha_failures += 1
+        self._ha_failed_at = now
+        self._ha_retry = True
+        log.warning("Home Assistant trouble, check %d: %s", self._ha_failures, trouble)
+        return self._ha_failures
+
+    async def _cards_unchanged(self, state: State) -> bool | None:
+        """Whether there is nothing to wait for: the cards say what the TV already shows.
+        None if Home Assistant is in trouble."""
         s = self.settings
         if s.layout != "cards" or not s.diff_threshold:
             return False
         layout = self._card_layout(s, self.cards_wanted())
-        html, tz = await retry(lambda: self.card_page(s, layout), s.retries, "Load cards")
+        try:
+            html, tz = await retry(lambda: self.card_page(s, layout), s.retries, "Load cards")
+        except HATrouble:
+            return None
         return page_fingerprint(html, tz) == state.last_page
 
     def _seconds_to_wait(self, state: State) -> float:
@@ -453,14 +498,25 @@ class Service:
                 return CycleResult("skipped", reason=f"TV is not in art mode ({power})")
 
             cards = self.cards_wanted()
-            image, jpeg, new_hash, new_page, distance = await self._render_and_compose(
-                state, force=force, cards=cards
-            )
+            warning = ""
+            try:
+                rendered = await self._render_and_compose(state, force=force, cards=cards, gate=True)
+                self._ha_failures = 0
+            except HATrouble as trouble:
+                count = self._count_trouble(trouble)
+                if not force and count <= HA_GRACE:
+                    return CycleResult(
+                        "skipped", reason=f"{trouble}; keeping the picture (check {count} of {HA_GRACE})"
+                    )
+                warning = f"{trouble}; showing the connection warning"
+                rendered = await self._render_and_compose(state, force=force, cards=cards, warning=True)
+            image, jpeg, new_hash, new_page, distance = rendered
             if jpeg is None:
-                if state.cards_on_screen != cards:  # the picture already looks right
-                    state.cards_on_screen = cards
+                if (state.cards_on_screen, state.ha_warning) != (cards, bool(warning)):
+                    state.cards_on_screen, state.ha_warning = cards, bool(warning)  # already right
                     self._save_state(state)
                 reason = "nothing on the cards changed" if new_page else f"hash distance {distance}"
+                reason = warning or reason
                 return CycleResult("unchanged", reason=reason, distance=distance)
 
             content_id = await retry(lambda: frame.upload(jpeg), s.retries, "Upload")
@@ -475,6 +531,7 @@ class Service:
             state.last_hash = new_hash
             state.last_page = new_page
             state.cards_on_screen = cards
+            state.ha_warning = bool(warning)
             now = self.clock().astimezone()
             state.last_upload = now.isoformat(timespec="seconds")
             self._save_state(state)
@@ -482,13 +539,25 @@ class Service:
             self.history.mark_preview_uploaded(content_id)
 
             deleted = await self._delete_stale(frame, state)
-            return CycleResult("uploaded", content_id=content_id, distance=distance, deleted=deleted)
+            return CycleResult(
+                "uploaded", reason=warning, content_id=content_id, distance=distance, deleted=deleted
+            )
 
-    async def _render_and_compose(self, state: State, force: bool, cards: bool | None = None):
+    async def _render_and_compose(
+        self,
+        state: State,
+        force: bool,
+        cards: bool | None = None,
+        gate: bool = False,
+        warning: bool = False,
+    ):
         """Returns (image, jpeg, hash, page, distance); image and jpeg are None if unchanged.
 
         Cards are compared by what the page says, so a changed digit counts and nothing has to be
         rendered when it is the same. A dashboard can only be compared as a picture.
+
+        With ``gate`` (the picture is for the TV), Home Assistant trouble raises HATrouble; without
+        it, a preview shows things as they are. ``warning`` draws the connection warning instead.
         """
         s = self.settings
         started = time.monotonic()
@@ -496,7 +565,15 @@ class Service:
         new_page = None
         if s.layout == "cards":
             layout = self._card_layout(s, self.cards_wanted() if cards is None else cards)
-            html, tz = await retry(lambda: self.card_page(s, layout), s.retries, "Load cards")
+            if warning:
+                html, tz = await self.warning_page(s, layout)
+            else:
+                try:
+                    html, tz = await retry(lambda: self.card_page(s, layout), s.retries, "Load cards")
+                except HATrouble as trouble:
+                    if gate or not trouble.page:
+                        raise
+                    html, tz = trouble.page
             new_page = page_fingerprint(html, tz)
             if compare and new_page == state.last_page:
                 return None, None, state.last_hash, new_page, None
@@ -590,6 +667,8 @@ class Service:
             interval = self.settings.interval_min * 60
             if self._upload_wait:  # look again as soon as the minimum time is over
                 interval = min(interval, self._upload_wait + 1)
+            if self._ha_retry:
+                interval = min(interval, HA_RETRY_S)
             # Wake when the cards are due to leave, also if that moment passed during the cycle.
             if self.on_demand and (until := self.cards_until() or ending):
                 left = (until - self.clock().astimezone()).total_seconds()

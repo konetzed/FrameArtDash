@@ -224,6 +224,8 @@ Graphs, sparklines and the sun card move with time, so a card page with one of t
 
 With `CARDS_ON_DEMAND`, the painting hangs alone. `POST /cards/show` puts the cards on it, and they leave after `CARDS_MINUTES` or on `POST /cards/hide`. Showing and leaving do not wait for `MIN_UPLOAD_MIN` or the active hours, but the TV still has to be on (and in Art Mode, with `ONLY_IN_ARTMODE`). Each switch is one upload, so it takes about as long as any other.
 
+**When Home Assistant restarts**, the app does not draw from half-loaded values. It counts it as trouble when Home Assistant cannot be reached, says it is not running yet, or most of the entities on the cards are unavailable. The picture on the TV is kept for two checks, 3 minutes apart. From the third, the painting shows with only a small warning, and the cards return as soon as Home Assistant does. Add a **Connection warning** card in the editor to choose where the warning goes and what it says; without one it sits bottom right.
+
 Saving settings in the UI triggers a new cycle right away. That cycle skips the change check once, so a new look reaches the TV immediately. If the TV is off or unreachable, it still renders a preview, which the UI shows under **Preview**.
 
 ## Home Assistant setup
