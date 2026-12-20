@@ -682,8 +682,9 @@ async def test_keeps_the_picture_then_warns_then_recovers(tmp_path):
 
     down[0] = False
     result = await svc.run_cycle()  # the cards come back without waiting for MIN_UPLOAD_MIN
-    assert result.status == "uploaded" and result.reason == ""
+    assert result.status == "uploaded" and result.reason == "Home Assistant is back; cards restored"
     assert shots[-1] == "<p>cards</p>" and svc.store.load().ha_warning is False
+    assert "back" not in (await svc.run_cycle(force=True)).reason  # said once
 
 
 async def test_old_trouble_does_not_count(tmp_path):

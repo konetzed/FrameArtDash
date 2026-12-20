@@ -524,12 +524,15 @@ class Service:
                 warning = f"{trouble}; showing the connection warning"
                 rendered = await self._render_and_compose(state, force=force, cards=cards, warning=True)
             image, jpeg, new_hash, new_page, distance = rendered
+            back = ""
+            if state.ha_warning and cards and not warning:
+                back = "Home Assistant is back; cards restored"
             if jpeg is None:
                 if (state.cards_on_screen, state.ha_warning) != (cards, bool(warning)):
                     state.cards_on_screen, state.ha_warning = cards, bool(warning)  # already right
                     self._save_state(state)
                 reason = "nothing on the cards changed" if new_page else f"hash distance {distance}"
-                reason = warning or reason
+                reason = warning or back or reason
                 return CycleResult("unchanged", reason=reason, distance=distance)
 
             content_id = await retry(lambda: frame.upload(jpeg), s.retries, "Upload")
@@ -553,7 +556,7 @@ class Service:
 
             deleted = await self._delete_stale(frame, state)
             return CycleResult(
-                "uploaded", reason=warning, content_id=content_id, distance=distance, deleted=deleted
+                "uploaded", reason=warning or back, content_id=content_id, distance=distance, deleted=deleted
             )
 
     async def _render_and_compose(
