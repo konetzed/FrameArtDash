@@ -210,6 +210,10 @@
   .ab-meta .btn { margin-top:auto; justify-content:center; }
   .ab-meta button { margin-top:8px; }
   .ab-foot { margin-top:14px; }
+  #rotCount b { font-weight:500; color:var(--text); }
+  #rotCount .linkish { margin-left:10px; }
+  #rotCount .rot-views { display:inline-flex; gap:6px; align-items:center; flex-wrap:wrap; margin-left:10px; }
+  #rotCount .chip-btn { padding:2px 10px; font-size:12px; }
   .linkish { background:none; border:0; padding:0; color:var(--gold); cursor:pointer; text-decoration:underline; font:inherit; }
   .ab-daily { border-top:1px solid var(--line); margin-top:18px; padding-top:14px; font-size:14px; }
   .add-note.ok { border-color:rgba(143,179,138,.5); }
@@ -401,6 +405,7 @@ const $ = (id) => document.getElementById(id);
 let schema = null, status = null, activeTab = null;
 let art = null, editing = null, seenCurrent;
 let artView = null, pending = [];  // folder being browsed; pictures waiting to be added
+let rotView = "all", rotSnap = null;  // which paintings to list while rotating: all, in, out; and who was in when it was chosen
 let picking = false, picked = new Set(), bulkBusy = false;  // the Bulk edit mode
 let inTrash = false;
 const MAX_FILE = 30 * 1024 * 1024, FORMAT_LINE = "JPEG, PNG or WebP, up to 30 MB and 8K.";
@@ -852,6 +857,7 @@ function paintingsHtml() {
       </select>
     </div>
     <div class="help-line" id="rotNext"></div>
+    <div class="help-line" id="rotCount" hidden></div>
     <div class="pick-bar" id="pickBar" hidden></div>
     <div id="artList"></div>
     <div class="add-panel" id="artPanel" hidden></div>
@@ -1051,13 +1057,19 @@ function renderArt() {
   renderFolders();
   ArtBrowser.refreshFolders();
   if (editing) return;  // do not wipe what is being typed
-  const shown = art.paintings.filter((p) => !artView || p.folder === artView);
-  const empty = art.paintings.length ? "Nothing in this folder yet. Upload here, or move a painting with its edit button."
-    : "No paintings yet. Upload one, or drop files here.";
+  const inFolder = art.paintings.filter((p) => !artView || p.folder === artView);
+  // A painting ticked or unticked in a filtered view stays listed until another view is chosen.
+  const view = art.rotation.enabled ? rotView : "all";
+  if (view !== "all" && !rotSnap) rotSnap = new Map(art.paintings.map((p) => [p.id, p.in_rotation]));
+  const shown = view === "all" ? inFolder : inFolder.filter((p) => (rotSnap.has(p.id) ? rotSnap.get(p.id) : p.in_rotation) === (view === "in"));
+  const empty = !art.paintings.length ? "No paintings yet. Upload one, or drop files here."
+    : !inFolder.length ? "Nothing in this folder yet. Upload here, or move a painting with its edit button."
+    : "No paintings in this view.";
   // Only what is on the list can stay selected, so nothing unseen gets moved or deleted.
   picked = new Set(shown.filter((p) => picked.has(p.id)).map((p) => p.id));
   if (!art.paintings.length || inTrash) picking = false;
   renderPickBar(shown);
+  renderRotationCount(inFolder);
   if (inTrash) return renderTrash();
   const howMuch = (p) => {
     const shown = shownPercent(p, p.zoom);
@@ -1113,6 +1125,21 @@ async function trashAction(row, act) {
     artMsg("");
   } catch (e) { artMsg(e.message, true); }
   await loadArt();
+}
+
+// How many of the paintings in view take part in the rotation, with the two ways to change all of them.
+function renderRotationCount(shown) {
+  const box = $("rotCount"), on = shown.filter((p) => p.in_rotation).length;
+  box.hidden = !shown.length || picking || inTrash;
+  if (box.hidden) return;
+  const off = bulkBusy ? "disabled" : "";
+  const view = art.rotation.enabled ? rotView : "all";
+  const choice = (key, label, n) => `<button type="button" class="chip-btn ${view === key ? "on" : ""}" data-rot-view="${key}" ${off}>${label} ${n}</button>`;
+  box.innerHTML = `In rotation: <b>${on} of ${shown.length}</b>${artView ? ` in ${esc(artView)}` : ""}. Tick a painting to include it.
+    ${art.rotation.enabled ? `<span class="rot-views">Show ${choice("all", "All", shown.length)}${choice("in", "In rotation", on)}${choice("out", "Left out", shown.length - on)}</span>` : ""}
+    <button type="button" class="linkish" data-rot-all="false" ${off}>Leave all out</button>
+    <button type="button" class="linkish" data-rot-all="true" ${off}>Include all</button>
+    ${on || !art.rotation.enabled ? "" : "<br>Nothing is in rotation, so the Frame keeps showing the same painting."}`;
 }
 
 function renderPickBar(shown) {
@@ -1366,6 +1393,15 @@ function bindPaintings() {
   picking = false;
   bulkBusy = false;
   picked = new Set();
+  $("rotCount").onclick = (e) => {
+    const choice = e.target.closest("[data-rot-view]");
+    if (choice && !bulkBusy) { rotView = choice.dataset.rotView; rotSnap = null; return renderArt(); }
+    const button = e.target.closest("[data-rot-all]");
+    if (!button || bulkBusy) return;
+    const value = button.dataset.rotAll === "true";
+    const ids = art.paintings.filter((p) => (!artView || p.folder === artView) && p.in_rotation !== value).map((p) => p.id);
+    if (ids.length) bulk("Updating", (id) => api(artUrl(id), jsonBody("PATCH", { in_rotation: value })), ids);
+  };
   $("pickBar").onclick = (e) => {
     const button = e.target.closest("button");
     if (!button || bulkBusy) return;
