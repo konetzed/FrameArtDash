@@ -303,6 +303,21 @@ def _clean(text: object) -> str:
     return " ".join(str(text or "").split())[:TEXT_LIMIT]
 
 
+def _credit(entry: dict) -> dict | None:
+    """Where a painting came from, if it was added from an art source. Only plain text and https links."""
+    found = entry.get("credit")
+    if not isinstance(found, dict):
+        return None
+    page = found.get("page")
+    return {
+        "source": _clean(found.get("source")),
+        "source_id": _clean(found.get("source_id")),
+        "work": found.get("work", "")[:1100] if isinstance(found.get("work"), str) else "",
+        "rights": _clean(found.get("rights")),
+        "page": page if isinstance(page, str) and page.startswith("https://") and len(page) < 1000 else "",
+    }
+
+
 def _folder_name(text: object) -> str:
     if text is not None and not isinstance(text, str):
         raise BackgroundError("A folder name must be text")
@@ -445,7 +460,17 @@ class Backgrounds:
             "fit": "whole" if entry.get("fit") == "whole" else "fill",
             "zoom": _stored_zoom(entry),
             "crop": _stored_crop(entry),
+            "credit": _credit(entry),
         }
+
+    def credited(self, meta: dict | None = None) -> dict[tuple[str, str], str]:
+        """The paintings that came from an art source, by source id and the source's id for the work."""
+        found = {}
+        for name, entry in (meta or self._meta())["paintings"].items():
+            credit = _credit(entry) if isinstance(entry, dict) else None
+            if credit and credit["source_id"] and credit["work"]:
+                found[(credit["source_id"], credit["work"])] = name
+        return found
 
     def update(
         self,
@@ -646,6 +671,7 @@ class Backgrounds:
         fit: str = "fill",
         crop: float = CENTER,
         zoom: float | None = None,
+        credit: dict | None = None,
     ) -> str:
         crop = crop_position(crop)
         if fit not in FITS:
@@ -671,6 +697,8 @@ class Backgrounds:
             title = _clean(title) or _clean(Path(filename).stem.replace("_", " "))
             entry = {"title": title, "artist": _clean(artist), "folder": folder}
             entry = {k: v for k, v in entry.items() if v}
+            if credit:
+                entry["credit"] = credit
             if zoom < 1:
                 _set_zoom(entry, zoom)
             if crop != CENTER:

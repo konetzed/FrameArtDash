@@ -189,6 +189,32 @@
   .add-note.bad { border-color:var(--bad); color:var(--bad); }
   .add-note.warn { border-color:var(--warn); color:var(--warn); }
   .add-note .btn { margin-left:6px; }
+  .view-link { padding:6px 14px; border-radius:999px; border:1px solid transparent; color:var(--muted); text-decoration:none; font-size:14px; }
+  .view-link:hover { color:var(--text); }
+  .view-link.active { color:var(--text); border-color:var(--line2); background:var(--panel); }
+  .art-page[hidden] { display:none; }
+  .ab-label { font-size:12px; color:var(--muted); margin:14px 0 6px; }
+  .ab-into { margin-top:14px; font-size:13px; color:var(--muted); }
+  .ab-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px; margin-top:16px; }
+  .ab-tile { background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:hidden; display:flex; flex-direction:column; }
+  .ab-img { aspect-ratio:4/3; background:#0b0c0e; position:relative; overflow:hidden; }
+  .ab-img img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block; }
+  .ab-meta { padding:8px 10px 10px; display:flex; flex-direction:column; gap:2px; flex:1; font-size:13px; line-height:1.3; }
+  .ab-meta b { font-weight:500; overflow-wrap:anywhere; }
+  .ab-meta a { color:inherit; text-decoration:none; }
+  .ab-meta a:hover { text-decoration:underline; }
+  .ab-meta small { color:var(--muted); overflow-wrap:anywhere; }
+  .ab-meta .btn { margin-top:auto; justify-content:center; }
+  .ab-meta button { margin-top:8px; }
+  .ab-foot { margin-top:14px; }
+  .linkish { background:none; border:0; padding:0; color:var(--gold); cursor:pointer; text-decoration:underline; font:inherit; }
+  .ab-daily { border-top:1px solid var(--line); margin-top:18px; padding-top:14px; font-size:14px; }
+  .add-note.ok { border-color:rgba(143,179,138,.5); }
+  .src-row { display:flex; flex-wrap:wrap; gap:6px 18px; align-items:center; padding:10px 0; border-top:1px solid var(--line); }
+  .src-row:first-of-type { border-top:0; }
+  .src-row .switch { flex:1; min-width:240px; padding-top:0; }
+  .src-row .switch small { display:block; color:var(--muted); font-size:12px; overflow-wrap:anywhere; }
+  .src-row .src-hosts { flex-basis:100%; color:var(--faint); font-size:12px; overflow-wrap:anywhere; }
   .token { margin-top:14px; }
   .token[hidden] { display:none; }
 
@@ -301,7 +327,12 @@
   </div>
 
   <div class="page" data-page="art" hidden>
+    <div class="views" id="artSwitch" style="margin-top:24px">
+      <a class="view-link" href="#/art" data-artview="mine">My paintings</a>
+      <a class="view-link" href="#/art/browse" data-artview="browse">Art browser</a>
+    </div>
     <div class="art-page" id="artBox"></div>
+    <div class="art-page" id="browseBox" hidden></div>
   </div>
 
   <div class="page" data-page="settings" hidden>
@@ -315,6 +346,7 @@
             <span class="msg" id="saveMsg"></span>
           </div>
         </form>
+        <div class="panel" data-panel="art-sources"><div id="artSources"></div></div>
         <div class="panel" data-panel="keys">
   <section style="margin-top:0">
     <h2>Home Assistant automation</h2>
@@ -360,6 +392,7 @@
 <dialog id="zoom"><img id="zoomImg" alt=""></dialog>
 
 <script src="/static/editor.js"></script>
+<script src="/static/artbrowser.js"></script>
 <script>
 const $ = (id) => document.getElementById(id);
 let schema = null, status = null, activeTab = null;
@@ -607,7 +640,7 @@ $("hideCards").onclick = () => cardsAction("hide");
 // -- pages -------------------------------------------------------------------
 // The address is #/page or #/settings/section, so reloading and going back keep their place.
 const PAGES = ["frame", "art", "settings"];
-const SECTION_NAMES = { Source: "Home Assistant", keys: "Automation and keys", log: "Log" };
+const SECTION_NAMES = { Source: "Home Assistant", "art-sources": "Art sources", keys: "Automation and keys", log: "Log" };
 let page = "frame";
 
 function route() {
@@ -619,15 +652,24 @@ function route() {
     a.setAttribute("aria-current", a.dataset.page === page ? "page" : "false");
   });
   if (page === "settings") showSection(section || activeTab);
+  if (page === "art") showArtView(section === "browse" ? "browse" : "mine");
+}
+
+function showArtView(name) {
+  $("artBox").hidden = name !== "mine";
+  $("browseBox").hidden = name !== "browse";
+  document.querySelectorAll("#artSwitch .view-link").forEach((a) => a.classList.toggle("active", a.dataset.artview === name));
+  if (name === "browse") ArtBrowser.open();
 }
 
 function showSection(name) {
   if (!schema) { activeTab = name; return; }
-  activeTab = [...schema.groups, "keys", "log"].includes(name) ? name : schema.groups[0];
+  activeTab = [...schema.groups, "art-sources", "keys", "log"].includes(name) ? name : schema.groups[0];
   $("tabs").querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.tab === activeTab));
   document.querySelectorAll("[data-panel]").forEach((p) => p.classList.toggle("active", p.dataset.panel === activeTab));
   $("settingsForm").hidden = !schema.groups.includes(activeTab);
   if (activeTab === "TV") tvScreen();
+  if (activeTab === "art-sources") ArtBrowser.refreshSources();
   if (activeTab === "log") $("logs").scrollTop = $("logs").scrollHeight;
 }
 window.addEventListener("hashchange", () => { route(); window.scrollTo(0, 0); });
@@ -761,7 +803,7 @@ async function tvScreen(change) {
 async function loadSettings() {
   schema = await api("/api/settings");
   const tabs = $("tabs"), panels = $("panels");
-  tabs.innerHTML = [...schema.groups, "keys", "log"].map((g) =>
+  tabs.innerHTML = [...schema.groups, "art-sources", "keys", "log"].map((g) =>
     `<a class="tab" href="#/settings/${g}" data-tab="${g}">${SECTION_NAMES[g] || g}</a>`).join("");
   panels.innerHTML = schema.groups.map((g) => `
     <div class="panel" data-panel="${g}">
@@ -824,6 +866,9 @@ function paintingsHtml() {
   </div>`;
 }
 
+// Where a painting came from, if it was added from an art source. The link is https only.
+const creditHtml = (p) => !p.credit ? "" : `<small>From ${p.credit.page
+  ? `<a href="${esc(p.credit.page)}" target="_blank" rel="noopener noreferrer">${esc(p.credit.source)}</a>` : esc(p.credit.source)}</small>`;
 const jsonBody = (method, data) => ({ method, headers: { "content-type": "application/json" }, body: JSON.stringify(data) });
 const artUrl = (id) => "/api/v1/art/" + encodeURIComponent(id);
 
@@ -875,6 +920,13 @@ function framedSize(ratio, zoom) {
   return whole.map((side, i) => side + zoom * (filled[i] - side));
 }
 
+// How much of the picture is on the screen, in percent; null when its size is not known.
+function shownPercent(p, zoom) {
+  if (!(p.width && p.height)) return null;
+  const [sw, sh] = art.screen, [w, h] = framedSize((p.width / p.height) / (sw / sh), zoom);
+  return Math.round(Math.min(1, 1 / w) * Math.min(1, 1 / h) * 100);
+}
+
 // What the chosen zoom does with this painting on this screen, and what is stored.
 function fitStats(p, zoom) {
   if (!p) return "";
@@ -882,7 +934,7 @@ function fitStats(p, zoom) {
   let top = "", under = "";
   if (p.width && p.height) {
     const ratio = (p.width / p.height) / (sw / sh), [w, h] = framedSize(ratio, zoom);
-    const shown = Math.round(Math.min(1, 1 / w) * Math.min(1, 1 / h) * 100);
+    const shown = shownPercent(p, zoom);
     const border = 100 - Math.round(Math.min(1, w) * Math.min(1, h) * 100);
     const parts = [];
     if (shown < 100) parts.push(`${100 - shown}% cut from ${ratio > 1 ? "the sides" : "top and bottom"}`);
@@ -994,6 +1046,7 @@ function renderArt() {
     : "Rotation is off.";
   $("defaultFit").value = art.default_fit;
   renderFolders();
+  ArtBrowser.refreshFolders();
   if (editing) return;  // do not wipe what is being typed
   const shown = art.paintings.filter((p) => !artView || p.folder === artView);
   const empty = art.paintings.length ? "Nothing in this folder yet. Upload here, or move a painting with its edit button."
@@ -1003,7 +1056,12 @@ function renderArt() {
   if (!art.paintings.length || inTrash) picking = false;
   renderPickBar(shown);
   if (inTrash) return renderTrash();
-  const about = (p) => [p.artist, p.zoom >= 1 ? "fills screen" : p.zoom > 0 ? "zoomed part way" : "whole picture", artView ? "" : p.folder, p.current ? "on screen" : "",
+  const howMuch = (p) => {
+    const shown = shownPercent(p, p.zoom);
+    if (shown === null) return p.zoom >= 1 ? "fills screen" : p.zoom > 0 ? "zoomed part way" : "whole picture";
+    return shown < 100 ? `${shown}% shown` : "all shown";
+  };
+  const about = (p) => [p.artist, howMuch(p), artView ? "" : p.folder, p.current ? "on screen" : "",
     art.rotation.enabled && p.id === art.rotation.next && !p.current ? "next up in rotation" : ""].filter(Boolean).join(" · ");
   $("artList").innerHTML = shown.length && picking ? shown.map((p) => `
     <div class="art-row pickable" data-id="${esc(p.id)}">
@@ -1014,7 +1072,7 @@ function renderArt() {
     <div class="art-row" data-id="${esc(p.id)}">
       <input type="checkbox" class="art-tick" form="none" ${p.in_rotation ? "checked" : ""} title="In rotation" aria-label="In rotation: ${esc(p.title)}">
       <img src="${esc(p.thumb)}" alt="">
-      <div class="art-text">${esc(p.title)}<small>${esc(about(p))}</small></div>
+      <div class="art-text">${esc(p.title)}<small>${esc(about(p))}</small>${creditHtml(p)}</div>
       <button type="button" class="btn small" data-act="show">Show now</button>
       <button type="button" class="btn small" data-act="edit" title="Edit title, artist, folder and fit" aria-label="Edit title, artist, folder and fit">✎</button>
       <button type="button" class="btn small danger" data-act="del" title="Delete" aria-label="Delete">✕</button>

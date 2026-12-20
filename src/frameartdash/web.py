@@ -15,7 +15,8 @@ from urllib.parse import urlsplit
 
 from aiohttp import web
 
-from frameartdash import __version__, api_v1, frame as frame_mod
+from frameartdash import __version__, api_v1, frame as frame_mod, webart
+from frameartdash.art.browser import ArtBrowser
 from frameartdash.auth import COOKIE, SESSION_DAYS, Auth, LoginThrottle
 from frameartdash.backgrounds import BackgroundError, Backgrounds
 from frameartdash.cards import page as cards_page
@@ -26,6 +27,7 @@ from frameartdash.config import FIELDS, GROUPS, SECRET_KEYS, ConfigError, Settin
 from frameartdash.ha import HAClient, HAError
 from frameartdash.keys import KeyRejected, KeyStore
 from frameartdash.service import Service, TVBusy
+from frameartdash.webart import ART
 from frameartdash.webcommon import (
     API_KEY,
     AUTH,
@@ -698,6 +700,8 @@ def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool
     app[STORE] = store
     app[AUTH] = auth
     app[BACKGROUNDS] = Backgrounds(service.settings.backgrounds_dir)
+    keeper = webart.PaintingKeeper(service, store, app[BACKGROUNDS])
+    app[ART] = ArtBrowser(service.settings.data_dir, app[BACKGROUNDS], keeper=keeper)
     app[THROTTLE] = LoginThrottle()
     app[KEYS] = KeyStore(service.settings.data_dir / "keys.json")
     app[WEBSTATE] = {"pairing": {"state": "idle", "message": ""}}
@@ -742,6 +746,7 @@ def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool
     r.add_put("/api/cards", put_cards)
     r.add_get("/api/cards/schema", cards_schema)
     r.add_get("/api/ha/entities", ha_entities)
+    webart.add_routes(r)
     api_v1.add_routes(
         r,
         {
@@ -761,14 +766,22 @@ def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool
 
         async def start_loop(app: web.Application):
             app[LOOP] = asyncio.create_task(service.run_forever(), name="fad-loop")
+            daily = asyncio.create_task(app[ART].daily_loop(), name="fad-daily-art")
             yield
-            app[LOOP].cancel()
-            try:
-                await app[LOOP]
-            except asyncio.CancelledError:
-                pass
+            for task in (app[LOOP], daily):
+                task.cancel()
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
 
         app.cleanup_ctx.append(start_loop)
+
+    async def close_art(app: web.Application):
+        yield
+        await app[ART].close()
+
+    app.cleanup_ctx.append(close_art)
     return app
 
 

@@ -40,6 +40,7 @@ FrameArtDash is a small Docker service for the Art Mode of a Samsung The Frame T
 - **Live dashboards:** a Home Assistant long-lived access token is injected into the browser, so no login or OAuth is needed. Header and sidebar are hidden automatically.
 - **Any web page:** a generic mode with optional Basic Auth and extra HTTP headers.
 - **Your paintings:** upload pictures, sort them into folders such as fine art and family photos, and rotate within the folder on the Frame. Each picture can fill the screen, cropped where you choose, be shown whole on a soft border, or sit anywhere in between with a zoom slider. Deleted pictures wait in a trash for 30 days. JPEG, PNG and WebP up to 30 MB and 8K.
+- **Art browser:** search open-access collections (Met Museum, Art Institute of Chicago, Cleveland Museum of Art, Wikimedia Commons, NASA) and add works to your paintings in one click, or fetch a new one every day. You can also add any IIIF collection. See [Art browser](#art-browser).
 - **Gallery look:** the sharp dashboard sits centered as a "canvas" with a drop shadow. The background is a blurred copy of the dashboard, an image you upload in the UI, or a gradient. An optional canvas texture is available.
 - **Only uploads on change:** cards upload when something they show changes; a dashboard is compared with the last upload by perceptual hash. Otherwise nothing is sent, so the TV does not fade between identical images. A minimum time between uploads is optional.
 - **The TV's own screen settings:** brightness, color temperature, light sensor, motion sensitivity and the screen-off timer from the web UI, with a warning if the TV's slideshow is on or its picture mode is Photo.
@@ -227,6 +228,26 @@ With `CARDS_ON_DEMAND`, the painting hangs alone. `POST /cards/show` puts the ca
 **When Home Assistant restarts**, the app does not draw from half-loaded values. It counts it as trouble when Home Assistant cannot be reached, says it is not running yet, or most of the entities on the cards are unavailable. The picture on the TV is kept for two checks, 3 minutes apart. From the third, the painting shows with only a small warning, and the cards return as soon as Home Assistant does. Add a **Connection warning** card in the editor to choose where the warning goes and what it says; without one it sits bottom right.
 
 Saving settings in the UI triggers a new cycle right away. That cycle skips the change check once, so a new look reaches the TV immediately. If the TV is off or unreachable, it still renders a preview, which the UI shows under **Preview**.
+
+## Art browser
+
+**Art → Art browser** searches free collections and adds a work to your paintings: pick sources and a subject, search, press **Add**. The work becomes an ordinary painting, so folders, fit, rotation and **Show now** all apply, and its source stays on the painting as a credit with a link back to the collection. Only works that their source marks as public domain or CC0 are listed. Large pictures are made smaller on the way in (more than a 4K screen can show), and a work you already added is not fetched twice.
+
+Built in: the Met Museum, the Art Institute of Chicago, the Cleveland Museum of Art, Wikimedia Commons (its Google Art Project paintings) and NASA images. None needs a key. **Settings → Art sources** switches each on or off.
+
+**Daily fetch.** Under the results, tick *Fetch a new work every day* to get one work a day from the current search (**Use the current search**) into a folder, keeping the newest 30 (or the number you choose). It only ever removes works it fetched itself, and only while they are still in that folder; they go to the trash like any deleted painting. **Fetch one now** tries it at once.
+
+**Your own sources (IIIF).** Under **Settings → Art sources**, paste the address of a IIIF collection or manifest (Presentation API 2 or 3, usually ending in `.json`) and press **Check**. It shows what it found and every site it will contact; you approve that list when you add the source. A work is only fetched if the document says it is public domain or CC0. Works with no rights statement are refused unless you tick *Include works with no rights statement* for that source. IIIF has no common search, so a custom source is browsed, and the search box filters titles and artists.
+
+**What the app will and will not fetch.** The app asks outside sites for pictures and descriptions, so these rules apply to every request the Art browser makes, built in or your own:
+
+- https only, on the normal port, with no login in the address, and only to site names approved for that source. An address written as numbers, a name without a dot or one ending in `.local`, `.lan` or `.home` is refused.
+- Every address a name resolves to must be on the public internet. A name that leads to your own network (the TV, Home Assistant, the router) is refused, and the connection is made to exactly the addresses that were checked.
+- Redirects are followed by hand, at most three, and each one must stay on an approved site.
+- Answers are cut off at 4 MB for descriptions and 40 MB for pictures, with a time limit. Thumbnails are made again by the app, so nothing a site sends is shown as it came.
+- Only someone signed in to the web page can use it or change sources; no API key can. Nothing stored is ever sent to these sites.
+
+The idea of a museum browser comes from [gargross/FrameArtDash](https://github.com/gargross/FrameArtDash) (MIT).
 
 ## Home Assistant setup
 

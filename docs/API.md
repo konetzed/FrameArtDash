@@ -58,6 +58,9 @@ in between some is cut and a smaller border stays. Sending `zoom` sets `fit` (`f
 otherwise `whole`); sending only `fit` moves to that end. `crop` says which part is kept when some is cut, from `0` (left or top) to `1`
 (right or bottom). Encode folder names in the path (`Our%20kids`).
 
+A painting added from the Art browser has `credit`: `{"source": "Met Museum", "source_id": "met", "work": "45434", "rights": "open", "page": "https://…"}`;
+it is `null` for an upload. The Art browser itself is not part of this API: no key can search, add or change sources.
+
 Deleted paintings stay in the trash for 30 days. Only someone signed in to the web page can delete
 them for good or empty the trash; no key can.
 
