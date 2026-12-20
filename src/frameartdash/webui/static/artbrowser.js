@@ -3,8 +3,9 @@
 const ArtBrowser = (() => {
   const SUBJECTS = [["", "Any"], ["landscape", "Landscapes"], ["seascape", "Seascapes"], ["impressionism", "Impressionism"],
     ["still-life", "Still life"], ["abstract", "Abstract"], ["space", "Space"]];
+  const FIT_MIN = 80;  // percent of a picture shown that still counts as a good fit
   const S = { sources: [], daily: {}, daily_last: "", chosen: new Set(), subject: "", query: "", page: 1, works: [], more: false,
-    busy: false, opened: false, folder: "", check: null };
+    busy: false, opened: false, fitOnly: false, folder: "", check: null };
   const ALLOW = /^([a-z0-9.-]+) is not one of this source's sites$/;
   const searchSummary = (d) => [d.query ? `"${d.query}"` : "any search",
     (SUBJECTS.find(([k]) => k === d.subject) || [, "Any"])[1].toLowerCase() + " subject",
@@ -28,6 +29,8 @@ const ArtBrowser = (() => {
       <div class="ab-label">Sources</div><div class="row" id="abSources"></div>
       <div class="ab-label">Subject</div><div class="row" id="abSubjects"></div>
       <div class="row ab-into"><label for="abFolder">Add to</label><select class="inp" id="abFolder"></select></div>
+      <div class="row ab-into"><label class="check"><input type="checkbox" id="abFitOnly" form="none"> Only works that fit the screen (${FIT_MIN}% or more shown)</label>
+        <span class="msg" id="abHidden"></span></div>
       <div id="abErrors"></div>
       <div class="ab-grid" id="abGrid"></div>
       <div class="row ab-foot"><span class="msg" id="abMsg" aria-live="polite"></span><span class="spacer"></span>
@@ -39,6 +42,10 @@ const ArtBrowser = (() => {
     $("abQuery").value = S.query;
     $("abForm").onsubmit = (e) => { e.preventDefault(); S.query = $("abQuery").value.trim(); search(true); };
     $("abMore").onclick = () => search(false);
+    $("abFitOnly").checked = S.fitOnly;
+    $("abFitOnly").onchange = () => { S.fitOnly = $("abFitOnly").checked; applyFit(); };
+    // The shape comes from the thumbnail, so it works for every source, whatever its listing says.
+    $("abGrid").addEventListener("load", (e) => { if (e.target.tagName === "IMG") measure(e.target); }, true);
     $("abFolder").onchange = async () => {
       if (!$("abFolder").selectedOptions[0]?.dataset.new) { S.folder = $("abFolder").value; return; }
       const name = prompt("Name of the new folder")?.trim().replace(/\s+/g, " ");
@@ -96,11 +103,35 @@ const ArtBrowser = (() => {
   }
   const dailyMsg = (text, bad) => { const m = $("dyMsg"); if (m) { m.textContent = text; m.className = "msg" + (bad ? " bad" : ""); } };
 
+  // How much of a picture is on the screen when it fills it, the same measure as My paintings.
+  function measure(img) {
+    const t = img.closest(".ab-tile");
+    if (!t || !img.naturalWidth || !img.naturalHeight) return;
+    const [sw, sh] = (typeof art !== "undefined" && art && art.screen) || [16, 9];
+    const r = (img.naturalWidth / img.naturalHeight) / (sw / sh), p = Math.round(Math.min(r, 1 / r) * 100);
+    t.dataset.fit = p;
+    const badge = t.querySelector(".ab-fit");
+    badge.textContent = p >= 98 ? "Fills the screen" : `${p}% shown`;
+    badge.className = "ab-fit " + (p >= 90 ? "good" : p >= 60 ? "fair" : "");
+    badge.hidden = false;
+    applyFit();
+  }
+
+  // Hide what is known not to fit. A work whose shape is not known yet stays.
+  function applyFit() {
+    let hidden = 0;
+    $("abGrid").querySelectorAll(".ab-tile").forEach((t) => {
+      const poor = S.fitOnly && t.dataset.fit !== undefined && Number(t.dataset.fit) < FIT_MIN;
+      t.hidden = poor; if (poor) hidden += 1;
+    });
+    $("abHidden").textContent = hidden ? `${hidden} hidden` : "";
+  }
+
   function tile(w, i) {
     const img = w.thumb ? `<img loading="lazy" alt="" src="/api/art/thumb?s=${encodeURIComponent(w.source)}&u=${encodeURIComponent(w.thumb)}">` : "";
     const title = w.page ? `<a href="${esc(w.page)}" target="_blank" rel="noopener noreferrer">${esc(w.title)}</a>` : esc(w.title);
     const about = [w.artist, w.date].filter(Boolean).join(" · ");
-    return `<div class="ab-tile" data-i="${i}"><div class="ab-img">${img}</div>
+    return `<div class="ab-tile" data-i="${i}"><div class="ab-img">${img}<span class="ab-fit" hidden></span></div>
       <div class="ab-meta"><b>${title}</b>${about ? `<small>${esc(about)}</small>` : ""}
       <small>${esc(w.source_name)}${w.rights === "unknown" ? " · rights not stated" : ""}</small>
       <button type="button" class="btn small" data-add ${w.have ? "disabled" : ""}>${w.have ? "In your paintings" : "Add"}</button></div></div>`;
@@ -126,6 +157,7 @@ const ArtBrowser = (() => {
       $("abErrors").innerHTML = Object.entries(r.errors).map(([id, text]) =>
         `<div class="add-note warn">${esc(sourceName(id))}: ${esc(text)}${hostButton(id, text)}</div>`).join("");
       $("abMore").hidden = !r.more;
+      applyFit();
       $("abMsg").textContent = S.works.length ? "" : r.sources.length ? "Nothing found. Try other words or another subject." : "Choose at least one source that applies to this subject.";
     } catch (e) { $("abMsg").textContent = e.message; $("abMsg").className = "msg bad"; S.page = Math.max(1, S.page - 1); }
     S.busy = false;

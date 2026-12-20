@@ -317,6 +317,11 @@ def _commons_title(file_name: object, artist: str) -> str:
     return name or "Untitled"
 
 
+def _commons_date(raw: str) -> str:
+    """The date as written, without the Wikidata statement some files carry after it."""
+    return re.sub(r"\s*(date\s+)?QS:.*$", "", raw, flags=re.IGNORECASE | re.DOTALL).strip()[:60]
+
+
 _FREE = re.compile(r"(public domain|pd\b|pd-|cc0|cc[- ]zero|no restrictions)", re.IGNORECASE)
 _PICTURE_TYPES = ("image/jpeg", "image/png", "image/webp")
 _WIDTHS = (3840, 2560, 1920)  # sizes the site makes ready
@@ -345,7 +350,7 @@ class Commons(Source):
             id=str(page["pageid"]),
             title=_commons_title(page.get("title"), artist),
             artist=field("Artist"),
-            date=field("DateTimeOriginal")[:60],
+            date=_commons_date(field("DateTimeOriginal")),
             thumb=https_only(info.get("thumburl")) or https_only(info.get("url")),
             page=https_only(info.get("descriptionurl")),
             width=as_int(info.get("width")),

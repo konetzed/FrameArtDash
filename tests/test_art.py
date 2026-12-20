@@ -783,6 +783,16 @@ async def test_the_same_work_cannot_be_added_twice_at_once(browser):
     assert sum(isinstance(r, FetchError) for r in (first, second)) == 1
 
 
+def test_a_commons_date_loses_the_wikidata_statement():
+    assert sources_mod._commons_date("1868 date QS:P571,+1868-00-00T00:00:00Z/9") == "1868"
+    assert (
+        sources_mod._commons_date("circa 1887 date QS:P1480,+1887-00-00T00:00:00Z/9,P1480,Q57279")
+        == "circa 1887"
+    )
+    assert sources_mod._commons_date("1908") == "1908"
+    assert sources_mod._commons_date("") == ""
+
+
 def test_a_png_is_held_to_the_apps_own_pixel_limit_but_a_jpeg_may_be_larger(monkeypatch):
     from frameartdash.art import browser as module
 
