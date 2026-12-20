@@ -212,6 +212,8 @@ The **TV** tab also shows the TV's own Art Mode settings under **TV screen**: br
 | Key | Default | Description |
 |---|---|---|
 | `INTERVAL_MIN` | `10` | Minutes between cycles. Uploading a 4K JPEG takes a few seconds; below ~5 minutes makes little sense. |
+| `CARDS_ON_DEMAND` | `false` | Cards layout only: show the painting alone until `POST /cards/show` asks for the cards |
+| `CARDS_MINUTES` | `15` | How long the cards stay after `POST /cards/show` |
 | `ACTIVE_HOURS` | `06-23` | Time window for scheduled cycles (`HH[:MM]-HH[:MM]`, may wrap midnight; `always` disables it) |
 | `MIN_UPLOAD_MIN` | `0` | Minimum minutes between scheduled uploads. A change that comes sooner waits, then goes up with the latest values. Pushing by hand and `POST /refresh` do not wait. `0` = no minimum. |
 | `DIFF_THRESHOLD` | `4` | Cards upload when anything they show changes. For a dashboard: minimum perceptual hash distance (0–256) that counts as a change. `0` uploads every cycle. |
@@ -219,6 +221,8 @@ The **TV** tab also shows the TV's own Art Mode settings under **TV screen**: br
 | `DEBUG_IMAGES` | `false` | Keep the last screenshot and composed image in `/data/debug/` |
 
 Graphs, sparklines and the sun card move with time, so a card page with one of them is uploaded again at most checks even when no reading has changed. A graph longer than a day is redrawn less often. `MIN_UPLOAD_MIN` limits how often this happens.
+
+With `CARDS_ON_DEMAND`, the painting hangs alone. `POST /cards/show` puts the cards on it, and they leave after `CARDS_MINUTES` or on `POST /cards/hide`. Showing and leaving do not wait for `MIN_UPLOAD_MIN` or the active hours, but the TV still has to be on (and in Art Mode, with `ONLY_IN_ARTMODE`). Each switch is one upload, so it takes about as long as any other.
 
 Saving settings in the UI triggers a new cycle right away. That cycle skips the change check once, so a new look reaches the TV immediately. If the TV is off or unreachable, it still renders a preview, which the UI shows under **Preview**.
 
@@ -254,6 +258,8 @@ Call `rest_command.frameartdash_refresh` when someone enters the room. A refresh
 | `GET /` | password | Web UI |
 | `POST /refresh` | API key | Start a cycle now (`202 Accepted`, or `409` if one is already running). Send the key as `Authorization: Bearer <key>`. |
 | `POST /artmode` | API key | Switch a TV that is on (watching TV or an app) to Art Mode with a fresh picture. It draws and uploads first, and switches anyway if that takes long (`cycle` is then `started`), so allow up to two minutes. `200` when the TV is in Art Mode (`changed` is `false` if it already was), `400` with no TV address, `409` if the TV is off or in standby, not paired, the app is busy with it, a switch is already running or test mode is on, `502` on another error, `503` if it cannot be reached or is waiting for Allow, `504` if it did not confirm. `status` in the answer says which. It never turns Art Mode off or wakes a TV. |
+| `POST /cards/show` | API key | With `CARDS_ON_DEMAND`: put the cards on the painting for `CARDS_MINUTES`, or `?minutes=N` (1 to 1440). Calling again restarts the time. `202` with `cards_until`, `400` for bad minutes, `409` if cards on demand is off. |
+| `POST /cards/hide` | API key | Take them off again (`202`, or `409` if cards on demand is off). |
 | `GET /healthz` | none | `200` while the scheduler runs |
 | `/api/v1/*` | API key or password | For agents and apps, see [docs/API.md](docs/API.md) |
 | `/api/*` | password | JSON API used by the web UI |

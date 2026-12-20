@@ -18,6 +18,7 @@ from frameartdash import compose, frame as frame_mod, render as render_mod
 from frameartdash.backgrounds import Backgrounds
 from frameartdash.cards.store import LayoutStore
 from frameartdash.config import Settings, in_window
+from frameartdash.files import atomic_write
 from frameartdash.history import History
 from frameartdash.state import State, StateStore
 
@@ -151,6 +152,45 @@ class Service:
                 return shot if shot.size == settings.output_size else shot.resize(settings.output_size)
             shot = compose.load(await self.renderer(settings))
             return await asyncio.to_thread(compose.compose, shot, settings)
+
+    # -- cards on demand -------------------------------------------------------
+
+    @property
+    def on_demand(self) -> bool:
+        return self.settings.layout == "cards" and self.settings.cards_on_demand
+
+    def cards_until(self) -> datetime | None:
+        """When the cards that were asked for leave again; None if nobody asked or time is up."""
+        try:
+            until = datetime.fromisoformat(self.settings.cards_until_file.read_text().strip())
+            return until if self.clock().astimezone() < until else None
+        except (OSError, ValueError, TypeError):
+            return None
+
+    def cards_wanted(self) -> bool:
+        """Whether the picture should carry the cards right now."""
+        return not self.on_demand or self.cards_until() is not None
+
+    def show_cards(self, minutes: int | None = None) -> datetime:
+        """Put the cards on the painting for ``minutes`` (default CARDS_MINUTES) from now."""
+        until = self.clock().astimezone() + timedelta(minutes=minutes or self.settings.cards_minutes)
+        path = self.settings.cards_until_file
+        path.parent.mkdir(parents=True, exist_ok=True)
+        atomic_write(path, until.isoformat(timespec="seconds"))
+        self._wake.set()
+        return until
+
+    def hide_cards(self) -> None:
+        self.settings.cards_until_file.unlink(missing_ok=True)
+        self._wake.set()
+
+    @staticmethod
+    def _card_layout(settings: Settings, cards: bool) -> dict:
+        layout = LayoutStore(settings.cards_file).load()
+        if cards:
+            return layout
+        # The painting alone, and not dimmed for text that is not there.
+        return {**layout, "cards": [], "style": {**layout["style"], "dim": 0}}
 
     # -- art mode ------------------------------------------------------------
 
@@ -344,11 +384,14 @@ class Service:
             await self._render_and_compose(state, force=True)
             return CycleResult("rendered", reason="test mode, TV not contacted")
 
+        # Cards that were just asked for, or whose time is up, do not wait.
+        due = self.on_demand and self.cards_wanted() != state.cards_on_screen
+        hold = not force and not due
         if not s.frame_host:
             result = CycleResult("skipped", reason="no TV IP address configured")
-        elif not force and not in_window(s.active_hours, self.clock().time()):
+        elif hold and not in_window(s.active_hours, self.clock().time()):
             result = CycleResult("skipped", reason="outside active hours")
-        elif not force and (wait := self._seconds_to_wait(state)):
+        elif hold and (wait := self._seconds_to_wait(state)):
             if await self._cards_unchanged(state):
                 result = CycleResult("unchanged", reason="nothing on the cards changed")
             else:
@@ -384,7 +427,7 @@ class Service:
         s = self.settings
         if s.layout != "cards" or not s.diff_threshold:
             return False
-        layout = LayoutStore(s.cards_file).load()
+        layout = self._card_layout(s, self.cards_wanted())
         html, tz = await retry(lambda: self.card_page(s, layout), s.retries, "Load cards")
         return page_fingerprint(html, tz) == state.last_page
 
@@ -409,8 +452,14 @@ class Service:
             if s.only_in_artmode and power != "art":
                 return CycleResult("skipped", reason=f"TV is not in art mode ({power})")
 
-            image, jpeg, new_hash, new_page, distance = await self._render_and_compose(state, force=force)
+            cards = self.cards_wanted()
+            image, jpeg, new_hash, new_page, distance = await self._render_and_compose(
+                state, force=force, cards=cards
+            )
             if jpeg is None:
+                if state.cards_on_screen != cards:  # the picture already looks right
+                    state.cards_on_screen = cards
+                    self._save_state(state)
                 reason = "nothing on the cards changed" if new_page else f"hash distance {distance}"
                 return CycleResult("unchanged", reason=reason, distance=distance)
 
@@ -425,6 +474,7 @@ class Service:
             state.current_id = content_id
             state.last_hash = new_hash
             state.last_page = new_page
+            state.cards_on_screen = cards
             now = self.clock().astimezone()
             state.last_upload = now.isoformat(timespec="seconds")
             self._save_state(state)
@@ -434,7 +484,7 @@ class Service:
             deleted = await self._delete_stale(frame, state)
             return CycleResult("uploaded", content_id=content_id, distance=distance, deleted=deleted)
 
-    async def _render_and_compose(self, state: State, force: bool):
+    async def _render_and_compose(self, state: State, force: bool, cards: bool | None = None):
         """Returns (image, jpeg, hash, page, distance); image and jpeg are None if unchanged.
 
         Cards are compared by what the page says, so a changed digit counts and nothing has to be
@@ -445,7 +495,7 @@ class Service:
         compare = not force and s.diff_threshold > 0
         new_page = None
         if s.layout == "cards":
-            layout = LayoutStore(s.cards_file).load()
+            layout = self._card_layout(s, self.cards_wanted() if cards is None else cards)
             html, tz = await retry(lambda: self.card_page(s, layout), s.retries, "Load cards")
             new_page = page_fingerprint(html, tz)
             if compare and new_page == state.last_page:
@@ -535,10 +585,15 @@ class Service:
             log.warning("Startup cleanup failed: %s", e)
         while True:
             self._wake.clear()
+            ending = self.cards_until() if self.on_demand else None
             await self.run_cycle()
             interval = self.settings.interval_min * 60
             if self._upload_wait:  # look again as soon as the minimum time is over
                 interval = min(interval, self._upload_wait + 1)
+            # Wake when the cards are due to leave, also if that moment passed during the cycle.
+            if self.on_demand and (until := self.cards_until() or ending):
+                left = (until - self.clock().astimezone()).total_seconds()
+                interval = min(interval, max(0.0, left) + 1)
             self.next_run = self.clock() + timedelta(seconds=interval)
             try:
                 await asyncio.wait_for(self._wake.wait(), timeout=interval)

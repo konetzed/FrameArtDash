@@ -133,6 +133,8 @@ async def test_art_key_is_limited_to_paintings(client):
         ("POST", "/api/v1/preview"),
         ("POST", "/api/v1/refresh"),
         ("POST", "/api/v1/artmode"),
+        ("POST", "/api/v1/cards/show"),
+        ("POST", "/api/v1/cards/hide"),
         ("GET", "/api/v1/status"),
     ]:
         assert (await client.request(method, path, headers=headers, json={})).status == 403, path

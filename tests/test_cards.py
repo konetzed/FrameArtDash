@@ -7,7 +7,7 @@ from aiohttp.test_utils import TestServer
 from fake_ha import DEMO_LAYOUT, NOW, FakeHA
 from fake_ha_server import TOKEN, build as build_fake_ha
 
-from frameartdash.cards.data import collect, visible, window_end
+from frameartdash.cards.data import CardData, collect, visible, window_end
 from frameartdash.cards.html import RENDERERS, build_page
 from frameartdash.cards.i18n import Locale
 from frameartdash.cards.schema import CARD_TYPES, TYPES
@@ -369,3 +369,26 @@ async def test_history_asks_up_to_now():
     await Client("http://ha", "t").history(["sensor.a"], 72, end)
     assert datetime.fromisoformat(unquote(asked["path"].rsplit("/", 1)[1])) == end - timedelta(hours=72)
     assert datetime.fromisoformat(asked["end_time"]) > end
+
+
+def test_calendar_hides_itself_when_empty():
+    layout = normalize(
+        {
+            "version": 1,
+            "cards": [
+                {"id": "bday", "type": "calendar", "options": {"title": "Birthdays", "hide_if_empty": True}},
+                {"id": "dinner", "type": "calendar", "options": {"title": "Dinners", "hide_if_empty": True}},
+                {"id": "always", "type": "calendar", "options": {"title": "Family"}},
+            ],
+        }
+    )
+    data = CardData(now=datetime(2026, 1, 1, 12).astimezone(), locale=Locale("en"))
+    data.events = {
+        "dinner": [{"summary": "Tacos", "start": {"date": "2026-01-01"}, "calendar": "calendar.x"}]
+    }
+    html = build_page(layout, data, "#000", inline_assets=False)
+    assert "Dinners" in html and "Tacos" in html and "Family" in html
+    assert "Birthdays" not in html
+    assert "Birthdays" in build_page(layout, data, "#000", inline_assets=False, edit=True)
+    data.errors["bday"] = "HA down"  # a failed fetch stays visible
+    assert "HA down" in build_page(layout, data, "#000", inline_assets=False)

@@ -46,6 +46,7 @@ STATUS_FIELDS = (
     "last_upload",
     "preview",
     "dry_run",
+    "cards_until",
 )
 
 
@@ -545,6 +546,8 @@ def add_routes(router: web.UrlDispatcher, shared: dict) -> None:
         ("POST", "/preview", draft_preview, agent),
         ("POST", "/refresh", shared["refresh"], agent),
         ("POST", "/artmode", shared["artmode"], agent),
+        ("POST", "/cards/show", shared["show_cards"], agent),
+        ("POST", "/cards/hide", shared["hide_cards"], agent),
     ]
     for method, path, handler, scopes in routes:
         router.add_route(method, "/api/v1" + path, scoped(handler, *scopes))

@@ -245,3 +245,24 @@ async def test_artmode_uses_the_refresh_key_or_an_agent_key(client):
     assert (await client.post("/artmode", headers={"Authorization": "Bearer nope"})).status == 401
     resp = await client.post("/artmode", headers={"Authorization": f"Bearer {client.auth.api_key}"})
     assert resp.status == 409 and (await resp.json())["status"] == "tv_off"
+
+
+async def test_cards_show_and_hide_by_key(client):
+    key = {"Authorization": f"Bearer {client.auth.api_key}"}
+    assert (await client.post("/cards/show")).status == 401
+    assert (await client.post("/cards/hide", headers={"Authorization": "Bearer nope"})).status == 401
+    assert (await client.post("/cards/show", headers=key)).status == 409  # not turned on
+
+    await login(client)
+    values = {"LAYOUT": "cards", "CARDS_ON_DEMAND": "true", "CARDS_MINUTES": "20"}
+    assert (await client.put("/api/settings", json={"values": values})).status == 200
+    for bad in ("0", "1441", "soon", ""):
+        assert (await client.post(f"/cards/show?minutes={bad}", headers=key)).status == 400, bad
+    assert client.service.cards_until() is None
+
+    resp = await client.post("/cards/show?minutes=5", headers=key)
+    assert resp.status == 202 and (await resp.json())["cards_until"]
+    assert (await (await client.get("/api/status")).json())["cards_until"]
+    assert (await client.post("/cards/hide", headers=key)).status == 202
+    assert client.service.cards_until() is None
+    assert (await (await client.get("/api/status")).json())["cards_until"] is None

@@ -42,7 +42,7 @@ from frameartdash.webcommon import (
 
 log = logging.getLogger(__name__)
 
-PUBLIC = {"/login", "/healthz", "/refresh", "/artmode", "/favicon.svg"}
+PUBLIC = {"/login", "/healthz", "/refresh", "/artmode", "/cards/show", "/cards/hide", "/favicon.svg"}
 STATIC_TYPES = {
     ".woff2": "font/woff2",
     ".json": "application/json",
@@ -216,6 +216,7 @@ async def status(request: web.Request) -> web.Response:
     service = request.app[SERVICE]
     state = service.store.load()
     s = service.settings
+    until = service.cards_until() if service.on_demand else None
     return web.json_response(
         {
             "version": __version__,
@@ -235,6 +236,7 @@ async def status(request: web.Request) -> web.Response:
             "preview": service.history.preview_info(),
             "dry_run": s.dry_run,
             "layout": s.layout,
+            "cards_until": until and until.isoformat(timespec="seconds"),
             "pairing": request.app[WEBSTATE]["pairing"],
             "api_key_hint": request.app[AUTH].api_key_hint,
         }
@@ -269,6 +271,37 @@ async def artmode_api(request: web.Request) -> web.Response:
     if "error" in result:
         result["error"] = _for_key(result["error"], service.settings)
     return web.json_response(result, status=ART_MODE_CODES[result["status"]])
+
+
+CARDS_MINUTES_MAX = 24 * 60
+CARDS_OFF = "cards on demand is off (turn on Cards only when asked for, under Schedule)"
+
+
+async def show_cards_api(request: web.Request) -> web.Response:
+    """``?minutes=N`` overrides CARDS_MINUTES."""
+    service = request.app[SERVICE]
+    if not service.on_demand:
+        return _json_error(CARDS_OFF, 409)
+    minutes = None
+    if (given := request.query.get("minutes")) is not None:
+        try:
+            minutes = int(given)
+        except ValueError:
+            minutes = 0
+        if not 1 <= minutes <= CARDS_MINUTES_MAX:
+            return _json_error(f"minutes must be a number from 1 to {CARDS_MINUTES_MAX}")
+    until = service.show_cards(minutes)
+    return web.json_response(
+        {"status": "accepted", "cards_until": until.isoformat(timespec="seconds")}, status=202
+    )
+
+
+async def hide_cards_api(request: web.Request) -> web.Response:
+    service = request.app[SERVICE]
+    if not service.on_demand:
+        return _json_error(CARDS_OFF, 409)
+    service.hide_cards()
+    return web.json_response({"status": "accepted"}, status=202)
 
 
 async def preview(request: web.Request) -> web.Response:
@@ -631,6 +664,19 @@ async def artmode_with_key(request: web.Request) -> web.Response:
     return await artmode_api(request)
 
 
+async def show_cards_with_key(request: web.Request) -> web.Response:
+    """For Home Assistant: ``POST /cards/show``, with the same key as ``/refresh``."""
+    if not _has_api_key(request):
+        return _json_error("invalid API key", 401)
+    return await show_cards_api(request)
+
+
+async def hide_cards_with_key(request: web.Request) -> web.Response:
+    if not _has_api_key(request):
+        return _json_error("invalid API key", 401)
+    return await hide_cards_api(request)
+
+
 # -- app ----------------------------------------------------------------------
 
 
@@ -656,6 +702,8 @@ def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool
     r.add_get("/healthz", healthz)
     r.add_post("/refresh", refresh_with_key)
     r.add_post("/artmode", artmode_with_key)
+    r.add_post("/cards/show", show_cards_with_key)
+    r.add_post("/cards/hide", hide_cards_with_key)
     r.add_get("/api/status", status)
     r.add_get("/api/logs", logs)
     r.add_get("/api/settings", get_settings)
@@ -693,6 +741,8 @@ def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool
             "ha_entities": ha_entities,
             "refresh": refresh_api,
             "artmode": artmode_api,
+            "show_cards": show_cards_api,
+            "hide_cards": hide_cards_api,
         },
     )
 

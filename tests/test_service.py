@@ -510,3 +510,108 @@ async def test_settings_saved_while_a_cycle_runs_are_not_lost(tmp_path, call):
     assert cards.svc.preview_pending
     assert (await cards.cycle(1)).status == "uploaded"
     assert (await cards.cycle(61)).status == "unchanged"
+
+
+def _on_demand(tmp_path, fake, now, **env):
+    settings = Settings.from_env(
+        {
+            "LAYOUT": "cards",
+            "CARDS_ON_DEMAND": "true",
+            "HA_URL": "http://ha",
+            "HA_TOKEN": "t",
+            "FRAME_HOST": "tv",
+            "DATA_DIR": str(tmp_path),
+            "RETRIES": "1",
+            **env,
+        }
+    )
+    settings.cards_file.parent.mkdir(parents=True, exist_ok=True)
+    settings.cards_file.write_text(
+        '{"version": 1, "style": {"dim": 30}, "cards": [{"id": "a", "type": "text", "options": {}}]}'
+    )
+    pages: list[tuple[int, int]] = []  # (cards, dim) of every page built
+
+    async def card_page(_settings, layout):
+        pages.append((len(layout["cards"]), layout["style"]["dim"]))
+        return f"<p>{len(layout['cards'])}</p>", None
+
+    async def card_renderer(_settings, html, timezone_id):
+        return _png(html)
+
+    @asynccontextmanager
+    async def factory(_settings):
+        yield fake
+
+    svc = Service(
+        settings,
+        frame_factory=factory,
+        clock=lambda: now[0],
+        card_renderer=card_renderer,
+        card_page=card_page,
+    )
+    return svc, pages
+
+
+async def test_cards_on_demand_come_and_go(tmp_path):
+    fake, now = FakeFrame(), [datetime(2026, 1, 1, 12)]
+    svc, pages = _on_demand(tmp_path, fake, now, MIN_UPLOAD_MIN="60")
+
+    assert (await svc.run_cycle()).status == "uploaded"
+    assert pages[-1] == (0, 0) and svc.store.load().cards_on_screen is False
+
+    svc.show_cards(5)
+    assert (await svc.run_cycle()).status == "uploaded"  # does not wait for MIN_UPLOAD_MIN
+    assert pages[-1] == (1, 30) and svc.store.load().cards_on_screen is True
+    assert (await svc.run_cycle()).status == "unchanged"
+
+    now[0] += timedelta(minutes=6)
+    assert svc.cards_until() is None
+    assert (await svc.run_cycle()).status == "uploaded"  # time is up: they leave at once
+    assert pages[-1] == (0, 0) and svc.store.load().cards_on_screen is False
+
+
+async def test_cards_on_demand_ignore_the_active_hours(tmp_path):
+    fake, now = FakeFrame(), [datetime(2026, 1, 1, 3)]
+    svc, pages = _on_demand(tmp_path, fake, now)
+    svc.store.save(service_mod.State(cards_on_screen=False))
+
+    assert (await svc.run_cycle()).status == "skipped"  # nothing asked for, outside the hours
+    svc.show_cards(5)
+    assert (await svc.run_cycle()).status == "uploaded"
+    svc.hide_cards()
+    assert (await svc.run_cycle()).status == "uploaded"
+    assert pages[-1] == (0, 0)
+
+
+async def test_cards_wait_for_a_tv_that_is_off(tmp_path):
+    fake, now = FakeFrame("off"), [datetime(2026, 1, 1, 12)]
+    svc, _ = _on_demand(tmp_path, fake, now)
+    svc.show_cards(5)
+    assert (await svc.run_cycle()).status == "skipped"
+    fake.power = "art"
+    assert (await svc.run_cycle()).status == "uploaded"
+    assert svc.store.load().cards_on_screen is True
+
+
+async def test_loop_wakes_when_the_cards_are_due_to_leave(tmp_path, monkeypatch):
+    fake, now = FakeFrame(), [datetime(2026, 1, 1, 12)]
+    svc, _ = _on_demand(tmp_path, fake, now, INTERVAL_MIN="30")
+    svc.show_cards(5)
+    waits = []
+
+    async def wait_for(awaitable, timeout):
+        awaitable.close()
+        waits.append(timeout)
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(service_mod.asyncio, "wait_for", wait_for)
+    with pytest.raises(asyncio.CancelledError):
+        await svc.run_forever()
+    assert waits[-1] == 5 * 60 + 1
+
+
+async def test_cards_always_show_without_on_demand(tmp_path):
+    fake, now = FakeFrame(), [datetime(2026, 1, 1, 12)]
+    svc, pages = _on_demand(tmp_path, fake, now, CARDS_ON_DEMAND="false")
+    assert (await svc.run_cycle()).status == "uploaded"
+    assert pages[-1] == (1, 30)

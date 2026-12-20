@@ -48,6 +48,8 @@ The server speaks plain HTTP. Away from your own network, use a VPN or a reverse
 | `POST /preview` | agent | Render and return a JPEG; saves and uploads nothing (`?width=` 320 to 3840, default 1920) |
 | `POST /refresh` | agent | Run a cycle now (`202`, or `409` if one is running) |
 | `POST /artmode` | agent | Switch a TV that is on to Art Mode with a fresh picture; allow up to two minutes (`cycle` is `started` if the picture is still on its way). `200`, `400` (no TV address), `409` (off, standby, not paired, app or switch busy, or test mode), `502` (other error), `503` (unreachable or waiting for Allow), `504` (not confirmed); `status` says which |
+| `POST /cards/show` | agent | With cards on demand: put the cards on the painting, for the set time or `?minutes=N` (1 to 1440). `202` with `cards_until`, `400`, or `409` if cards on demand is off |
+| `POST /cards/hide` | agent | Take them off again (`202`, or `409` if cards on demand is off) |
 
 A painting is in one folder or none. Rotation stays in the folder on the Frame. `fit` is `fill`
 (cropped to 16:9) or `whole` (all of the picture on a soft blurred border); the uploaded picture is

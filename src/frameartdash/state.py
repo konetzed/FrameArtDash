@@ -19,6 +19,7 @@ class State:
     last_hash: str | None = None
     last_upload: str | None = None
     last_page: str | None = None  # fingerprint of the uploaded card page
+    cards_on_screen: bool = True  # False once the painting went up without them (on demand)
 
     def add(self, content_id: str) -> None:
         if content_id not in self.managed_ids:
@@ -50,6 +51,7 @@ class StateStore:
             last_hash=raw.get("last_hash"),
             last_upload=raw.get("last_upload"),
             last_page=raw.get("last_page"),
+            cards_on_screen=raw.get("cards_on_screen") is not False,
         )
 
     def save(self, state: State) -> None:

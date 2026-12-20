@@ -17,6 +17,18 @@ rest_command:
     headers:
       Authorization: "Bearer <api key>"
 
+  # With "Cards only when asked for": put the cards on the painting, and take them off again.
+  frameartdash_show_cards:
+    url: http://192.168.1.20:8080/cards/show?minutes=15
+    method: POST
+    headers:
+      Authorization: "Bearer <api key>"
+  frameartdash_hide_cards:
+    url: http://192.168.1.20:8080/cards/hide
+    method: POST
+    headers:
+      Authorization: "Bearer <api key>"
+
 # Example automation
 # automation:
 #   - alias: Refresh Frame dashboard on presence

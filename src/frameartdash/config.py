@@ -362,6 +362,25 @@ FIELDS: tuple[Field, ...] = (
         "Pushing to the Frame by hand does not wait.",
     ),
     Field(
+        "CARDS_ON_DEMAND",
+        "Cards only when asked for",
+        "Schedule",
+        "false",
+        kind="bool",
+        help="The painting shows alone until something calls POST /cards/show, such as a Home Assistant"
+        " automation. The cards leave again after the time below, or on POST /cards/hide.",
+        only="cards",
+    ),
+    Field(
+        "CARDS_MINUTES",
+        "Show cards for (min)",
+        "Schedule",
+        "15",
+        kind="number",
+        help="How long the cards stay after POST /cards/show, unless the call says otherwise.",
+        only="cards",
+    ),
+    Field(
         "ACTIVE_HOURS",
         "Active hours",
         "Schedule",
@@ -555,6 +574,8 @@ class Settings:
     # Schedule / diff
     interval_min: int = 10
     min_upload_min: int = 0
+    cards_on_demand: bool = False
+    cards_minutes: int = 15
     active_hours: tuple[time, time] | None = None
     diff_threshold: int = 4
     retries: int = 3
@@ -588,6 +609,11 @@ class Settings:
     @property
     def token_file(self) -> Path:
         return self.data_dir / "tv-token.txt"
+
+    @property
+    def cards_until_file(self) -> Path:
+        # Apart from state.json: a request writes it while a cycle may be saving the state.
+        return self.data_dir / "cards_until.txt"
 
     @property
     def state_file(self) -> Path:
@@ -745,6 +771,8 @@ class Settings:
             cleanup_unmanaged=_bool(env, "CLEANUP_UNMANAGED"),
             interval_min=_int(env, "INTERVAL_MIN", minimum=1),
             min_upload_min=_int(env, "MIN_UPLOAD_MIN", minimum=0),
+            cards_on_demand=_bool(env, "CARDS_ON_DEMAND"),
+            cards_minutes=_int(env, "CARDS_MINUTES", minimum=1, default=15),
             active_hours=parse_active_hours(_str(env, "ACTIVE_HOURS")),
             diff_threshold=_int(env, "DIFF_THRESHOLD", minimum=0),
             retries=_int(env, "RETRIES", minimum=1),
