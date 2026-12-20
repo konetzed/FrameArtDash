@@ -280,3 +280,18 @@ async def test_status_says_what_home_assistant_was_like(client):
     assert ha["state"] == "starting" and 85 <= ha["retry_in"] <= 90 and ha["warning"] is False
     service.ha_status["state"] = "ok"
     assert (await (await client.get("/api/status")).json())["ha"]["retry_in"] is None
+
+
+async def test_the_signed_in_page_can_show_and_hide_cards(client):
+    assert (await client.post("/api/cards/show", allow_redirects=False)).status != 202  # not signed in
+    await login(client)
+    assert (await client.post("/api/cards/show")).status == 409  # off until turned on
+    await client.put("/api/settings", json={"values": {"LAYOUT": "cards", "CARDS_ON_DEMAND": "true"}})
+    status = await (await client.get("/api/status")).json()
+    assert (
+        status["cards_on_demand"] is True and status["cards_until"] is None and status["cards_minutes"] == 15
+    )
+    assert (await client.post("/api/cards/show")).status == 202
+    assert (await (await client.get("/api/status")).json())["cards_until"]
+    assert (await client.post("/api/cards/hide")).status == 202
+    assert (await (await client.get("/api/status")).json())["cards_until"] is None

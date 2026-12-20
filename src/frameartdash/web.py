@@ -243,6 +243,8 @@ async def status(request: web.Request) -> web.Response:
             "dry_run": s.dry_run,
             "layout": s.layout,
             "cards_until": until and until.isoformat(timespec="seconds"),
+            "cards_on_demand": service.on_demand,
+            "cards_minutes": s.cards_minutes,
             "ha": ha,
             "pairing": request.app[WEBSTATE]["pairing"],
             "api_key_hint": request.app[AUTH].api_key_hint,
@@ -586,7 +588,7 @@ async def canvas(request: web.Request) -> web.Response:
     if not (settings.ha_url and settings.ha_token):
         return web.Response(
             text="<body style='background:#111;color:#bbb;font:24px system-ui;display:grid;place-items:center;"
-            "height:100vh;margin:0'>Enter the Home Assistant URL and token under Source first.</body>",
+            "height:100vh;margin:0'>Enter the Home Assistant URL and token in Settings first.</body>",
             content_type="text/html",
             headers=CANVAS_HEADERS,
         )
@@ -716,6 +718,8 @@ def build_app(service: Service, store: SettingsStore, auth: Auth, run_loop: bool
     r.add_get("/api/settings", get_settings)
     r.add_put("/api/settings", put_settings)
     r.add_post("/api/refresh", refresh_api)
+    r.add_post("/api/cards/show", show_cards_api)
+    r.add_post("/api/cards/hide", hide_cards_api)
     r.add_post("/api/preview", preview)
     r.add_get("/api/preview.jpg", preview_image)
     r.add_get("/api/history/{name}", history_image)
