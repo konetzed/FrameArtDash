@@ -42,8 +42,9 @@ FOLDER_DEFAULT = "Daily art"
 
 
 def _too_big(img: Image.Image) -> bool:
-    """More pixels than is safe to decode. A JPEG can be read at a smaller size, so it may be larger."""
-    limit = MAX_PIXELS * 4 if img.format in ("JPEG", "MPO") else MAX_PIXELS
+    """More pixels than is safe to decode. A JPEG can be read at a smaller size, so it may be larger,
+    but even then a very large one costs hundreds of megabytes, so only twice the upload limit."""
+    limit = MAX_PIXELS * 2 if img.format in ("JPEG", "MPO") else MAX_PIXELS
     return img.width * img.height > limit
 
 
@@ -122,6 +123,8 @@ class ArtBrowser:
         self._thumbs: collections.OrderedDict[tuple[str, str], bytes] = collections.OrderedDict()
         self._downloads = asyncio.Semaphore(2)
         self._thumb_gate = asyncio.Semaphore(6)
+        self._decode = asyncio.Semaphore(2)  # pictures being decoded, thumbnails and new works together
+        self._daily_lock = asyncio.Lock()
 
     async def close(self) -> None:
         await self.fetcher.close()
@@ -356,7 +359,8 @@ class ArtBrowser:
                 url = await source.thumb_url(work_id)
         async with self._thumb_gate:
             data = await self.fetcher.get(url, source.hosts, THUMB_LIMIT, "image/*", source.headers)
-        small = await asyncio.to_thread(make_thumb, data)
+        async with self._decode:
+            small = await asyncio.to_thread(make_thumb, data)
         self._thumbs[key] = small
         while len(self._thumbs) > THUMB_CACHE:
             self._thumbs.popitem(last=False)
@@ -385,7 +389,13 @@ class ArtBrowser:
 
     async def _add(self, source: Source, work_id: str, folder: str, fit: str) -> dict:
         async with self._downloads:
-            work, urls = await source.resolve(work_id)
+            try:
+                work, urls = await source.resolve(work_id)
+            except FetchError:
+                raise
+            except Exception as e:  # noqa: BLE001 - a source that answers in a shape we did not expect
+                log.warning("Art source %s answered oddly: %s", source.id, type(e).__name__)
+                raise FetchError(f"{source.name} did not answer as expected") from None
             data, failure = None, None
             for url in urls[:4]:
                 try:
@@ -395,7 +405,8 @@ class ArtBrowser:
                     failure = e
         if data is None:
             raise failure or FetchError("This work has no picture to fetch")
-        data = await asyncio.to_thread(prepare, data)
+        async with self._decode:
+            data = await asyncio.to_thread(prepare, data)
         credit = {
             "source": source.name,
             "source_id": source.id,
@@ -437,6 +448,12 @@ class ArtBrowser:
 
     async def daily_once(self, now: datetime | None = None, force: bool = False) -> dict | None:
         """Fetch today's work, unless that was done already. Returns what was added."""
+        if self._daily_lock.locked():
+            raise FetchError("A daily fetch is already running")
+        async with self._daily_lock:
+            return await self._daily_once(now, force)
+
+    async def _daily_once(self, now: datetime | None, force: bool) -> dict | None:
         config = self.config.load()
         daily = config["daily"]
         today = (now or datetime.now().astimezone()).date().isoformat()

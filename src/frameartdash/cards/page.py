@@ -70,7 +70,7 @@ async def build(
 
 async def build_warning(settings: Settings, layout: dict, inline: bool) -> tuple[str, str | None]:
     """The painting with only the connection warning. Needs nothing from Home Assistant."""
-    tz, lang = await resolve(settings)
+    tz, lang = await resolve(settings, ask_ha=False)  # it is drawn because Home Assistant is not answering
     data = CardData(now=datetime.now().astimezone(), locale=Locale(lang), ha_down=True)
     cards = [c for c in layout["cards"] if c["type"] == "ha_warning"] or [normalize_card(DEFAULT_WARNING)]
     cards = [{**c, "options": {**c["options"], "show_if_entity": ""}} for c in cards]

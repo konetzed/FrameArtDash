@@ -810,7 +810,7 @@ def test_a_png_is_held_to_the_apps_own_pixel_limit_but_a_jpeg_may_be_larger(monk
     from frameartdash.art import browser as module
 
     monkeypatch.setattr(module, "MAX_PIXELS", 100 * 100)
-    big = (150, 150)  # more than the limit, less than four times it
+    big = (130, 130)  # more than the limit, less than twice it
     with pytest.raises(FetchError):
         make_thumb(_picture(size=big, fmt="PNG"))
     with pytest.raises(FetchError):
@@ -918,3 +918,38 @@ def test_the_met_paintings_filter_drops_a_vase_that_was_only_painted():
     american = {**MET_OBJECT, "classification": "", "objectName": "Painting"}
     assert met._work(vase, True) is None and met._work(vase) is not None  # still addable when not filtering
     assert met._work(scroll, True) is not None and met._work(american, True) is not None
+
+
+# -- from the audit ------------------------------------------------------------------------
+
+
+async def test_a_source_that_answers_in_a_strange_shape_is_a_refusal_not_a_server_error(browser):
+    api = "https://collectionapi.metmuseum.org/public/collection/v1/objects/45434"
+    for odd in ([], "text", 0, 7, {"objectID": 45434, "isPublicDomain": True, "primaryImage": ["x"]}):
+        browser.fetcher.pages[api] = odd
+        with pytest.raises(FetchError, match="did not answer as expected|not open access"):
+            await browser.add("met", "45434")
+    assert browser.library.list() == []
+
+
+def test_old_reserved_address_ranges_are_not_public():
+    for address in ("::127.0.0.1", "::10.0.0.1", "192.88.99.1", "::ffff:10.0.0.1"):
+        assert not is_public(address), address
+    assert is_public("8.8.8.8") and is_public("2606:4700:4700::1111")
+
+
+async def test_a_second_daily_fetch_while_one_runs_is_refused(browser):
+    import asyncio
+
+    release = asyncio.Event()
+
+    async def slow(now, force):
+        await release.wait()
+
+    browser._daily_once = slow
+    first = asyncio.create_task(browser.daily_once(force=True))
+    await asyncio.sleep(0)
+    with pytest.raises(FetchError, match="already running"):
+        await browser.daily_once(force=True)
+    release.set()
+    await first

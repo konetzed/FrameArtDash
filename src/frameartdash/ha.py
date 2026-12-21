@@ -221,11 +221,12 @@ def local_timezone() -> str | None:
     return None
 
 
-async def resolve(settings) -> tuple[str | None, str]:
-    """(time zone, language) for rendering: settings → Home Assistant → container."""
+async def resolve(settings, ask_ha: bool = True) -> tuple[str | None, str]:
+    """(time zone, language) for rendering: settings → Home Assistant → container.
+    ``ask_ha`` is off for a page that is drawn because Home Assistant does not answer."""
     tz = settings.time_zone or None
     lang = settings.ha_language or ""
-    if (not tz or not lang) and settings.ha_url and settings.ha_token:
+    if ask_ha and (not tz or not lang) and settings.ha_url and settings.ha_token:
         config = await ha_config(settings.ha_url, settings.ha_token) or {}
         tz = tz or config.get("time_zone")
         lang = lang or config.get("language", "")

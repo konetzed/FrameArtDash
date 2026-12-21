@@ -36,7 +36,15 @@ _HOST = re.compile(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2
 # Ranges that are not "private" to Python but still do not lead to a public site.
 _NOT_PUBLIC = tuple(
     ipaddress.ip_network(n)
-    for n in ("64:ff9b::/96", "64:ff9b:1::/48", "2002::/16", "2001::/32", "100.64.0.0/10")
+    for n in (
+        "64:ff9b::/96",
+        "64:ff9b:1::/48",
+        "2002::/16",
+        "2001::/32",
+        "100.64.0.0/10",
+        "::/96",
+        "192.88.99.0/24",
+    )  # fmt: skip
 )
 
 

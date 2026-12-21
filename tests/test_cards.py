@@ -447,6 +447,29 @@ async def test_says_when_home_assistant_cannot_fill_the_cards():
     assert raised.value.page is None
 
 
+async def test_a_card_hidden_by_its_condition_does_not_count_towards_trouble():
+    from frameartdash.cards.data import CardData, card_entities, ha_trouble
+
+    cards = [
+        {"id": "p", "type": "value", "options": {"entity": "sensor.printer_a", "show_if_entity": "sensor.printing", "show_if_state": "on"}},
+        {"id": "q", "type": "value", "options": {"entity": "sensor.printer_b", "show_if_entity": "sensor.printing", "show_if_state": "on"}},
+        {"id": "w", "type": "value", "options": {"entity": "sensor.weather"}},
+    ]  # fmt: skip
+    layout = normalize({"version": 1, "cards": cards})
+    states = {
+        "sensor.printing": {"state": "off"},
+        "sensor.printer_a": {"state": "unavailable"},
+        "sensor.printer_b": {"state": "unavailable"},
+        "sensor.weather": {"state": "5"},
+    }
+    assert card_entities(layout) >= {"sensor.printer_a", "sensor.printer_b", "sensor.weather"}
+    assert card_entities(layout, states) == {"sensor.weather"}
+    data = CardData(now=datetime.now().astimezone(), locale=Locale("en"), states=states)
+    assert ha_trouble("RUNNING", layout, data) is None
+    states["sensor.printing"]["state"] = "on"  # shown now, so two of three are gone
+    assert ha_trouble("RUNNING", layout, data)[0] == "not_ready"
+
+
 async def test_connection_warning_page_needs_no_home_assistant():
     settings = Settings.from_env({"LAYOUT": "cards", "STYLE": "gradient", "TIME_ZONE": "UTC"})
     html, _ = await page.build_warning(settings, _three_values(), inline=False)

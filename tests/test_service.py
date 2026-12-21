@@ -719,13 +719,52 @@ async def test_a_push_by_hand_during_trouble_schedules_another_look(tmp_path, mo
     svc, down, shots = _flaky(tmp_path, fake, now)
     monkeypatch.setattr(service_mod, "HA_RETRY_S", 0.01)
     down[0] = True
-    result = await svc.run_cycle(force=True)  # asked for by hand: the warning at once
-    assert result.status == "uploaded" and shots == ["<p>warning</p>"]
+    # Asked for by hand, or by an automation when Home Assistant starts: the same grace as the schedule.
+    result = await svc.run_cycle(force=True)
+    assert result.status == "skipped" and "keeping the picture (check 1 of 2)" in result.reason
+    assert shots == []
     await asyncio.wait_for(svc._wake.wait(), timeout=2)  # the loop is told to look again
 
     down[0] = False
     assert (await svc.run_cycle()).status == "uploaded"
     assert shots[-1] == "<p>cards</p>"
+
+
+async def test_a_push_by_hand_gets_the_warning_once_the_grace_is_used(tmp_path):
+    fake, now = FakeFrame(), [datetime(2026, 1, 1, 12)]
+    svc, down, shots = _flaky(tmp_path, fake, now)
+    down[0] = True
+    reasons = []
+    for _ in range(3):
+        reasons.append((await svc.run_cycle(force=True)).reason)
+        now[0] += timedelta(minutes=3)
+    assert "check 1 of 2" in reasons[0] and "check 2 of 2" in reasons[1]
+    assert "showing the connection warning" in reasons[2] and shots == ["<p>warning</p>"]
+
+
+async def test_a_device_that_is_off_does_not_start_an_outage_but_extends_one(tmp_path):
+    fake, now = FakeFrame(), [datetime(2026, 1, 1, 12)]
+    svc, down, shots = _flaky(tmp_path, fake, now)
+    mode = ["off"]
+
+    async def card_page(_settings, layout):
+        if mode[0] == "down":
+            raise HATrouble("Home Assistant stopped answering")
+        raise HATrouble(
+            "2 of the 2 entities on the cards are unavailable", ("<p>gaps</p>", None), "not_ready"
+        )
+
+    svc.card_page = card_page
+    # Home Assistant answers and a printer is off: the cards go up as they are, with gaps.
+    result = await svc.run_cycle()
+    assert result.status == "uploaded" and shots == ["<p>gaps</p>"]
+    # After a real outage, the same answer means Home Assistant is still coming back.
+    mode[0] = "down"
+    now[0] += timedelta(minutes=3)
+    assert "check 1" in (await svc.run_cycle()).reason
+    mode[0] = "off"
+    now[0] += timedelta(minutes=3)
+    assert "keeping the picture" in (await svc.run_cycle()).reason
 
 
 async def test_remembers_what_home_assistant_was_like(tmp_path):

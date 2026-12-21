@@ -38,7 +38,7 @@ const ArtBrowser = (() => {
       <div class="row ab-foot"><span class="msg" id="abMsg" aria-live="polite"></span><span class="spacer"></span>
         <button class="btn small" type="button" id="abMore" hidden>Load more</button></div>
       <div class="ab-daily" id="abDaily"></div>
-      <div class="help-line">Only works their source marks as open access. Each painting keeps its source, which shows in My paintings.
+      <div class="help-line">Works their source offers as open access or public domain (Met, Chicago and Cleveland mark each work; NASA and Commons are matched by their stated licence). Each painting keeps a credit and a link to its source: check that page before you share a picture.
         <a href="#/settings/art-sources">Manage sources</a></div>
     </div>`;
     $("abQuery").value = S.query;

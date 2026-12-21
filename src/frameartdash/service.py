@@ -484,6 +484,16 @@ class Service:
         log.warning("Home Assistant trouble, check %d: %s", self._ha_failures, trouble)
         return self._ha_failures
 
+    async def _load_cards(self, s: Settings, layout: dict, state: State) -> tuple[str, str | None]:
+        """The card page. Many unavailable entities only keep an outage going that was already seen:
+        a printer or a lamp that is switched off must not take the cards off the picture by itself."""
+        try:
+            return await retry(lambda: self.card_page(s, layout), s.retries, "Load cards")
+        except HATrouble as trouble:
+            if trouble.kind == "not_ready" and trouble.page and not (self._ha_failures or state.ha_warning):
+                return trouble.page
+            raise
+
     async def _cards_unchanged(self, state: State) -> bool | None:
         """Whether there is nothing to wait for: the cards say what the TV already shows.
         None if Home Assistant is in trouble."""
@@ -492,7 +502,7 @@ class Service:
             return False
         layout = self._card_layout(s, self.cards_wanted())
         try:
-            html, tz = await retry(lambda: self.card_page(s, layout), s.retries, "Load cards")
+            html, tz = await self._load_cards(s, layout, state)
         except HATrouble as trouble:
             self._saw_ha(trouble.kind, str(trouble))
             return None
@@ -532,7 +542,7 @@ class Service:
                     self.ha_status = None  # no cards asked for, so nothing says how it is now
             except HATrouble as trouble:
                 count = self._count_trouble(trouble)
-                if not force and count <= HA_GRACE:
+                if count <= HA_GRACE:  # a push by hand or /refresh gets the same grace as the schedule
                     return CycleResult(
                         "skipped", reason=f"{trouble}; keeping the picture (check {count} of {HA_GRACE})"
                     )
@@ -600,7 +610,7 @@ class Service:
                 html, tz = await self.warning_page(s, layout)
             else:
                 try:
-                    html, tz = await retry(lambda: self.card_page(s, layout), s.retries, "Load cards")
+                    html, tz = await self._load_cards(s, layout, state)
                 except HATrouble as trouble:
                     if gate or not trouble.page:
                         raise

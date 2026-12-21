@@ -44,10 +44,13 @@ def visible(card: dict, states: dict[str, dict]) -> bool:
     return (state not in values) if negate else (state in values)
 
 
-def card_entities(layout: dict) -> set[str]:
-    """The entities the cards show. Visibility conditions and exclusions do not count."""
+def card_entities(layout: dict, states: dict[str, dict] | None = None) -> set[str]:
+    """The entities the cards show. Exclusions and visibility conditions do not count as shown;
+    with ``states``, a card that is hidden right now by its own condition is left out too."""
     found: set[str] = set()
     for card in layout["cards"]:
+        if states is not None and not visible(card, states):
+            continue
         for opt in TYPES[card["type"]].options:
             value = card["options"].get(opt.key)
             if opt.kind == "entity" and value:
@@ -63,7 +66,7 @@ def ha_trouble(ha_state: str | None, layout: dict, data: CardData) -> tuple[str,
         return "starting", "Home Assistant is starting up or shutting down"
     if any(m.startswith("Home Assistant not reachable") for m in data.errors.values()):
         return "unreachable", "Home Assistant stopped answering"
-    used = card_entities(layout)
+    used = card_entities(layout, data.states)  # what is on screen now; a hidden card does not count
     gone = [e for e in used if (data.states.get(e) or {}).get("state") in (None, "unavailable")]
     # One or two dead sensors are normal; most of them at once is not.
     if len(gone) >= 2 and len(gone) * 2 > len(used):
