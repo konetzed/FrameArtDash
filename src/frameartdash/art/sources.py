@@ -66,6 +66,7 @@ class Source:
     only_for: frozenset[str] | None = None  # subjects it answers to; None for all
     builtin = True
     headers: dict[str, str] = {}  # how the site asks to be told who is calling
+    no_paintings = False  # holds no paintings at all, so "paintings only" leaves it out
 
     def __init__(self, fetcher: Fetcher) -> None:
         self.fetcher = fetcher
@@ -73,7 +74,9 @@ class Source:
     async def _json(self, url: str):
         return await self.fetcher.json(url, self.hosts, headers=self.headers)
 
-    async def search(self, query: str, page: int, per_page: int) -> tuple[list[Work], bool]:
+    async def search(
+        self, query: str, page: int, per_page: int, paintings: bool = False
+    ) -> tuple[list[Work], bool]:
         raise NotImplementedError
 
     async def resolve(self, work_id: str) -> tuple[Work, list[str]]:
@@ -110,9 +113,11 @@ class Met(Source):
             page=https_only(o.get("objectURL")),
         )
 
-    async def search(self, query, page, per_page):
+    async def search(self, query, page, per_page, paintings=False):
         params = {"q": query, "hasImages": "true", "isPublicDomain": "true", "limit": per_page}
         params["offset"] = (page - 1) * per_page
+        if paintings:
+            params["medium"] = "Paintings"
         found = await self._json(f"{self.API}/v1.1/search?{urlencode(params)}")
         ids = [i for i in (found.get("objectIDs") or []) if isinstance(i, int)][:per_page]
         total = as_int(found.get("total"))
@@ -167,14 +172,18 @@ class AIC(Source):
             page=f"https://www.artic.edu/artworks/{a['id']}",
         )
 
-    async def search(self, query, page, per_page):
+    async def search(self, query, page, per_page, paintings=False):
         params = {
             "q": query,
             "fields": self.FIELDS,
             "limit": per_page,
             "page": page,
-            "query[term][is_public_domain]": "true",
         }
+        if paintings:  # type 1 is "Painting"; two conditions need the longer form
+            params["query[bool][filter][0][term][is_public_domain]"] = "true"
+            params["query[bool][filter][1][term][artwork_type_id]"] = "1"
+        else:
+            params["query[term][is_public_domain]"] = "true"
         found = await self._json(f"{self.API}/search?{urlencode(params)}")
         paging = found.get("pagination") or {}
         works = [w for a in found.get("data") or [] if isinstance(a, dict) and (w := self._work(a))]
@@ -211,7 +220,7 @@ class Cleveland(Source):
             page=https_only(a.get("url")),
         )
 
-    async def search(self, query, page, per_page):
+    async def search(self, query, page, per_page, paintings=False):
         skip = (page - 1) * per_page
         params = {
             "q": query,
@@ -221,6 +230,8 @@ class Cleveland(Source):
             "skip": skip,
             "fields": self.FIELDS,
         }
+        if paintings:
+            params["type"] = "Painting"
         found = await self._json(f"{self.API}?{urlencode(params)}")
         works = [w for a in found.get("data") or [] if isinstance(a, dict) and (w := self._work(a))]
         return works, skip + len(found.get("data") or []) < as_int((found.get("info") or {}).get("total"))
@@ -245,6 +256,7 @@ class NASA(Source):
     name = "NASA images"
     hosts = frozenset({"images-api.nasa.gov", "images-assets.nasa.gov"})
     only_for = frozenset({"", "space"})
+    no_paintings = True
     default_query = "nebula"
     API = "https://images-api.nasa.gov"
 
@@ -269,7 +281,7 @@ class NASA(Source):
             page=f"https://images.nasa.gov/details/{quote(nasa_id)}",
         )
 
-    async def search(self, query, page, per_page):
+    async def search(self, query, page, per_page, paintings=False):
         params = {"q": query, "media_type": "image", "page": page, "page_size": per_page}
         found = (await self._json(f"{self.API}/search?{urlencode(params)}")).get("collection") or {}
         works = [w for it in found.get("items") or [] if isinstance(it, dict) and (w := self._work(it))]
@@ -368,7 +380,7 @@ class Commons(Source):
         }
         return f"{self.API}?{urlencode({**base, **more})}"
 
-    async def search(self, query, page, per_page):
+    async def search(self, query, page, per_page, paintings=False):
         offset = (page - 1) * per_page
         found = await self._json(
             self._query(

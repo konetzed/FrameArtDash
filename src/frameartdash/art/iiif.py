@@ -283,6 +283,12 @@ async def load(fetcher: Fetcher, url: str, hosts: set[str] | frozenset[str]) -> 
     return Listing(lang_text(doc.get("label")) or "IIIF collection", "collection", works, seen)
 
 
+def small_copy(url: str) -> str:
+    """The address of a thumbnail-sized copy of a picture that ``resolve`` named, if the site can make one."""
+    big = "/full/!3840,3840/0/default.jpg"
+    return url[: -len(big)] + "/full/!480,480/0/default.jpg" if url.endswith(big) else url
+
+
 class IIIFSource(Source):
     """A source the user added. ``hosts`` are the sites they approved for it."""
 
@@ -336,3 +342,8 @@ class IIIFSource(Source):
         if not urls:
             raise FetchError("This work has no picture to fetch")
         return work, urls
+
+    async def thumb_url(self, work_id: str) -> str:
+        """Where a small picture of a work is, for a listing that gave none. Same rules as ``resolve``."""
+        _, urls = await self.resolve(work_id)
+        return small_copy(urls[0])

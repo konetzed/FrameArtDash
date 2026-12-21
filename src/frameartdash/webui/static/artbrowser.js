@@ -5,11 +5,12 @@ const ArtBrowser = (() => {
     ["still-life", "Still life"], ["abstract", "Abstract"], ["space", "Space"]];
   const FIT_MIN = 80;  // percent of a picture shown that still counts as a good fit
   const S = { sources: [], daily: {}, daily_last: "", chosen: new Set(), subject: "", query: "", page: 1, works: [], more: false,
-    busy: false, opened: false, fitOnly: false, folder: "", check: null };
+    busy: false, opened: false, fitOnly: false, paintings: true, folder: "", check: null };
   const ALLOW = /^([a-z0-9.-]+) is not one of this source's sites$/;
   const searchSummary = (d) => [d.query ? `"${d.query}"` : "any search",
     (SUBJECTS.find(([k]) => k === d.subject) || [, "Any"])[1].toLowerCase() + " subject",
-    d.sources.length ? d.sources.map(sourceName).join(", ") : "all sources"].join(" · ");
+    d.sources.length ? d.sources.map(sourceName).join(", ") : "all sources",
+    d.paintings && d.subject !== "space" ? "paintings only" : ""].filter(Boolean).join(" · ");
   const sourceName = (id) => (S.sources.find((s) => s.id === id) || { name: id }).name;
   const post = (path, data) => api(path, jsonBody("POST", data));
 
@@ -29,7 +30,8 @@ const ArtBrowser = (() => {
       <div class="ab-label">Sources</div><div class="row" id="abSources"></div>
       <div class="ab-label">Subject</div><div class="row" id="abSubjects"></div>
       <div class="row ab-into"><label for="abFolder">Add to</label><select class="inp" id="abFolder"></select></div>
-      <div class="row ab-into"><label class="check"><input type="checkbox" id="abFitOnly" form="none"> Only works that fit the screen (${FIT_MIN}% or more shown)</label>
+      <div class="row ab-into"><label class="check" id="abPaintingsBox"><input type="checkbox" id="abPaintings" form="none"> Paintings only</label>
+        <label class="check"><input type="checkbox" id="abFitOnly" form="none"> Only works that fit the screen (${FIT_MIN}% or more shown)</label>
         <span class="msg" id="abHidden"></span></div>
       <div id="abErrors"></div>
       <div class="ab-grid" id="abGrid"></div>
@@ -42,6 +44,8 @@ const ArtBrowser = (() => {
     $("abQuery").value = S.query;
     $("abForm").onsubmit = (e) => { e.preventDefault(); S.query = $("abQuery").value.trim(); search(true); };
     $("abMore").onclick = () => search(false);
+    $("abPaintings").checked = S.paintings;
+    $("abPaintings").onchange = () => { S.paintings = $("abPaintings").checked; search(true); };
     $("abFitOnly").checked = S.fitOnly;
     $("abFitOnly").onchange = () => { S.fitOnly = $("abFitOnly").checked; applyFit(); };
     // The shape comes from the thumbnail, so it works for every source, whatever its listing says.
@@ -62,11 +66,16 @@ const ArtBrowser = (() => {
   }
 
   function chips() {
+    // A folder deleted elsewhere is no longer a choice.
+    if (S.folder && typeof art !== "undefined" && art && !art.folders.some((f) => f.name === S.folder)) S.folder = "";
     const on = S.sources.filter((s) => s.enabled);
     $("abSources").innerHTML = `<button type="button" class="chip-btn ${S.chosen.size ? "" : "on"}" data-src="">All sources</button>` +
       on.map((s) => `<button type="button" class="chip-btn ${S.chosen.has(s.id) ? "on" : ""}" data-src="${esc(s.id)}">${esc(s.name)}</button>`).join("");
     $("abSubjects").innerHTML = SUBJECTS.map(([k, label]) =>
       `<button type="button" class="chip-btn ${S.subject === k ? "on" : ""}" data-subject="${esc(k)}">${esc(label)}</button>`).join("");
+    // Pictures of space are not paintings, so the choice does not apply there.
+    $("abPaintings").disabled = S.subject === "space";
+    $("abPaintingsBox").title = S.subject === "space" ? "Pictures of space are not paintings" : "";
     $("abFolder").innerHTML = (typeof art !== "undefined" && art)
       ? folderOptions(S.folder) + `<option value="" data-new="1">+ New folder…</option>`
       : `<option value="">No folder</option>`;
@@ -92,7 +101,7 @@ const ArtBrowser = (() => {
     $("dyOn").onchange = () => save({ enabled: $("dyOn").checked });
     $("dyFolder").onchange = () => save({ folder: $("dyFolder").value });
     $("dyKeep").onchange = () => save({ keep: Number($("dyKeep").value) });
-    $("dyUse").onclick = () => save({ query: S.query, subject: S.subject, sources: [...S.chosen] }, "Saved.");
+    $("dyUse").onclick = () => save({ query: S.query, subject: S.subject, sources: [...S.chosen], paintings: S.paintings }, "Saved.");
     $("dyNow").onclick = async () => {
       dailyMsg("Fetching…");
       try {
@@ -128,7 +137,9 @@ const ArtBrowser = (() => {
   }
 
   function tile(w, i) {
-    const img = w.thumb ? `<img loading="lazy" alt="" src="/api/art/thumb?s=${encodeURIComponent(w.source)}&u=${encodeURIComponent(w.thumb)}">` : "";
+    // A listing that gave no thumbnail has one made from the work itself, when the tile is on screen.
+    const from = `s=${encodeURIComponent(w.source)}&` + (w.thumb ? `u=${encodeURIComponent(w.thumb)}` : `w=${encodeURIComponent(w.id)}`);
+    const img = `<img loading="lazy" alt="" src="/api/art/thumb?${from}">`;
     const title = w.page ? `<a href="${esc(w.page)}" target="_blank" rel="noopener noreferrer">${esc(w.title)}</a>` : esc(w.title);
     const about = [w.artist, w.date].filter(Boolean).join(" · ");
     return `<div class="ab-tile" data-i="${i}"><div class="ab-img">${img}<span class="ab-fit" hidden></span></div>
@@ -150,6 +161,7 @@ const ArtBrowser = (() => {
     $("abMsg").textContent = "Searching…"; $("abMsg").className = "msg"; $("abMore").hidden = true;
     try {
       const q = new URLSearchParams({ q: S.query, subject: S.subject, sources: [...S.chosen].join(","), page: S.page });
+      if (S.paintings && S.subject !== "space") q.set("paintings", "1");
       const r = await api("/api/art/search?" + q);
       const from = S.works.length;
       S.works.push(...r.works);
@@ -169,11 +181,13 @@ const ArtBrowser = (() => {
     try {
       await post("/api/art/add", { source: w.source, id: w.id, folder: S.folder });
       w.have = true; button.textContent = "In your paintings";
+      $("abErrors").querySelectorAll(".add-note.bad").forEach((n) => n.remove());  // an earlier refusal is out of date
       $("abMsg").textContent = `Added “${w.title}”.`; $("abMsg").className = "msg ok";
       loadArt();
     } catch (e) {
       button.disabled = false; button.textContent = "Add";
       $("abErrors").innerHTML = `<div class="add-note bad">${esc(w.title)}: ${esc(e.message)}${hostButton(w.source, e.message)}</div>`;
+      if (/folder/i.test(e.message)) await loadArt();  // brings the folder list up to date
     }
   }
 

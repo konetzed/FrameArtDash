@@ -282,7 +282,9 @@ class ArtBrowser:
 
     # -- searching --
 
-    async def _search_one(self, source: Source, query: str, subject: str, page: int, per_page: int):
+    async def _search_one(
+        self, source: Source, query: str, subject: str, page: int, per_page: int, paintings: bool
+    ):
         if isinstance(source, iiif.IIIFSource):
             works = (await self._listing(source)).works
             words = query.lower().split()
@@ -291,12 +293,15 @@ class ArtBrowser:
             start = (page - 1) * per_page
             return works[start : start + per_page], start + per_page < len(works)
         words = " ".join(x for x in (query, SUBJECTS.get(subject, "")) if x) or source.default_query
-        return await source.search(words, page, per_page)
+        return await source.search(words, page, per_page, paintings)
 
-    async def search(self, query: object, subject: object, source_ids: list[str], page: object) -> dict:
+    async def search(
+        self, query: object, subject: object, source_ids: list[str], page: object, paintings: bool = False
+    ) -> dict:
         query = clean_text(query, 100)
         subject = subject if isinstance(subject, str) and subject in SUBJECTS else ""
         page = page if isinstance(page, int) and 1 <= page <= 1000 else 1
+        paintings = paintings is True and subject != "space"  # space pictures are never paintings
         config = self.config.load()
         chosen = [
             s
@@ -304,10 +309,12 @@ class ArtBrowser:
             if config["enabled"].get(s.id, True)
             and (not source_ids or s.id in source_ids)
             and _applies(s, subject)
+            and not (paintings and s.no_paintings)
         ]
         per_page = PER_PAGE if len(chosen) <= 1 else max(4, PER_PAGE // len(chosen))
         answers = await asyncio.gather(
-            *(self._search_one(s, query, subject, page, per_page) for s in chosen), return_exceptions=True
+            *(self._search_one(s, query, subject, page, per_page, paintings) for s in chosen),
+            return_exceptions=True,
         )
         have = self.library.credited()
         lists, errors, more = [], {}, False
@@ -335,12 +342,18 @@ class ArtBrowser:
 
     # -- pictures --
 
-    async def thumb(self, source_id: str, url: str) -> bytes:
+    async def thumb(self, source_id: str, url: str, work_id: str = "") -> bytes:
+        """A small picture, by address or, for a listing that gave none, by work (IIIF sources only)."""
         source = self._source(source_id)
-        key = (source_id, url)
+        key = (source_id, url or f"work:{work_id}")
         if key in self._thumbs:
             self._thumbs.move_to_end(key)
             return self._thumbs[key]
+        if not url:
+            if not (isinstance(source, iiif.IIIFSource) and 0 < len(work_id) <= 1100):
+                raise FetchError("No picture")
+            async with self._thumb_gate:
+                url = await source.thumb_url(work_id)
         async with self._thumb_gate:
             data = await self.fetcher.get(url, source.hosts, THUMB_LIMIT, "image/*", source.headers)
         small = await asyncio.to_thread(make_thumb, data)
@@ -357,6 +370,8 @@ class ArtBrowser:
             raise FetchError("That is not a work from this source")
         if not config["enabled"].get(source.id, True):
             raise FetchError(f"{source.name} is switched off")
+        if folder and folder not in self.library.folders():  # before anything is downloaded
+            raise FetchError("That folder no longer exists. Choose another one and try again.")
         key = (source.id, work_id)
         if (existing := self.library.credited().get(key)) is not None:
             return {"name": existing, "existing": True}
@@ -430,7 +445,9 @@ class ArtBrowser:
         seen = set(config["daily_seen"])
         pick = None
         for page in random.sample(range(1, 6), 3):
-            found = await self.search(daily["query"], daily["subject"], daily["sources"], page)
+            found = await self.search(
+                daily["query"], daily["subject"], daily["sources"], page, daily["paintings"]
+            )
             fresh = [w for w in found["works"] if not w["have"] and f"{w['source']}|{w['id']}" not in seen]
             # A picture wider than tall fills the screen best; one of unknown size is as good as any.
             wide = [w for w in fresh if w["width"] >= 1.2 * w["height"] > 0 or not w["width"]]

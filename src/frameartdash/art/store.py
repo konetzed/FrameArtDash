@@ -21,7 +21,15 @@ log = logging.getLogger(__name__)
 MAX_CUSTOM = 12
 MAX_HOSTS = 12
 CUSTOM_ID = re.compile(r"iiif-[0-9a-f]{8}")
-DAILY = {"enabled": False, "folder": "Daily art", "query": "", "subject": "", "sources": [], "keep": 30}
+DAILY = {
+    "enabled": False,
+    "folder": "Daily art",
+    "query": "",
+    "subject": "",
+    "sources": [],
+    "keep": 30,
+    "paintings": True,
+}
 SEEN_LIMIT = 500
 
 
@@ -59,6 +67,7 @@ def _daily(raw: object) -> dict:
         "sources": [s for s in raw["sources"] if isinstance(s, str) and len(s) < 20][:20]
         if isinstance(raw.get("sources"), list)
         else [],
+        "paintings": raw.get("paintings") is not False,
         "keep": keep
         if isinstance(keep, int) and not isinstance(keep, bool) and 1 <= keep <= 365
         else DAILY["keep"],

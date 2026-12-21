@@ -118,12 +118,17 @@ async def search(request: web.Request) -> web.Response:
     ids = [s for s in q.get("sources", "").split(",") if s][:30]
     number = q.get("page", "")
     page = int(number) if number.isascii() and number.isdecimal() and len(number) < 6 else 1
-    return web.json_response(await _art(request).search(q.get("q", ""), q.get("subject", ""), ids, page))
+    paintings = q.get("paintings") == "1"
+    return web.json_response(
+        await _art(request).search(q.get("q", ""), q.get("subject", ""), ids, page, paintings)
+    )
 
 
 async def thumb(request: web.Request) -> web.Response:
     try:
-        data = await _art(request).thumb(request.query.get("s", ""), request.query.get("u", ""))
+        data = await _art(request).thumb(
+            request.query.get("s", ""), request.query.get("u", ""), request.query.get("w", "")
+        )
     except FetchError:
         raise web.HTTPNotFound() from None
     return web.Response(
@@ -148,7 +153,7 @@ async def add_work(request: web.Request) -> web.Response:
 
 async def set_daily(request: web.Request) -> web.Response:
     body = await _body(request)
-    allowed = {"enabled", "folder", "query", "subject", "sources", "keep"}
+    allowed = {"enabled", "folder", "query", "subject", "sources", "keep", "paintings"}
     return web.json_response(_art(request).set_daily({k: v for k, v in body.items() if k in allowed}))
 
 

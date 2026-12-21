@@ -452,6 +452,7 @@ def test_damaged_stored_values_are_repaired_not_trusted():
         "subject": "",
         "sources": [],
         "keep": 30,
+        "paintings": True,
     }
     assert bad["daily_seen"] == ["a|1"]
     assert normalize(None) == normalize([]) == normalize({})
@@ -482,6 +483,8 @@ def _met(browser, ids=(45434,), image=None):
             for page in range(5):
                 pages[
                     f"{api}/v1.1/search?q={query}&hasImages=true&isPublicDomain=true&limit={limit}&offset={page * limit}"
+                ] = pages[
+                    f"{api}/v1.1/search?q={query}&hasImages=true&isPublicDomain=true&limit={limit}&offset={page * limit}&medium=Paintings"
                 ] = {
                     "total": len(ids),
                     "objectIDs": list(ids)[page * limit :][:limit],
@@ -579,7 +582,7 @@ async def test_the_daily_fetch_adds_one_a_day_and_trims_only_its_own(browser):
     _met(browser, ids)
     for page in range(1, 6):  # whichever pages are tried
         browser.fetcher.pages[
-            f"https://collectionapi.metmuseum.org/public/collection/v1.1/search?q=painting&hasImages=true&isPublicDomain=true&limit=6&offset={(page - 1) * 6}"
+            f"https://collectionapi.metmuseum.org/public/collection/v1.1/search?q=painting&hasImages=true&isPublicDomain=true&limit=6&offset={(page - 1) * 6}&medium=Paintings"
         ] = {"total": 12, "objectIDs": list(ids)[:6]}
     mine = browser.library.add("mine.jpg", _picture())  # uploaded by hand: never touched
     (
@@ -595,7 +598,7 @@ async def test_the_daily_fetch_adds_one_a_day_and_trims_only_its_own(browser):
     for n in range(4):
         for page in range(1, 6):
             browser.fetcher.pages[
-                f"https://collectionapi.metmuseum.org/public/collection/v1.1/search?q=painting&hasImages=true&isPublicDomain=true&limit=12&offset={(page - 1) * 12}"
+                f"https://collectionapi.metmuseum.org/public/collection/v1.1/search?q=painting&hasImages=true&isPublicDomain=true&limit=12&offset={(page - 1) * 12}&medium=Paintings"
             ] = {"total": 12, "objectIDs": list(ids)}
         found = await browser.daily_once(day + timedelta(days=n))
         assert found and found["name"] not in names
@@ -757,7 +760,7 @@ async def test_the_daily_trim_never_removes_what_is_on_the_screen_or_chosen(brow
     for n in range(3):
         for page in range(1, 6):
             browser.fetcher.pages[
-                f"https://collectionapi.metmuseum.org/public/collection/v1.1/search?q=painting&hasImages=true&isPublicDomain=true&limit=12&offset={(page - 1) * 12}"
+                f"https://collectionapi.metmuseum.org/public/collection/v1.1/search?q=painting&hasImages=true&isPublicDomain=true&limit=12&offset={(page - 1) * 12}&medium=Paintings"
             ] = {"total": 6, "objectIDs": list(ids)}
         names.append((await browser.daily_once(day + timedelta(days=n)))["name"])
         if n == 0:
@@ -770,6 +773,16 @@ async def test_the_daily_trim_never_removes_what_is_on_the_screen_or_chosen(brow
     watch.chosen = ""
     await browser.daily_once(day + timedelta(days=3), force=True)
     assert names[1] not in browser.library.list()  # free to go now
+
+
+async def test_a_folder_that_is_gone_is_refused_before_anything_is_downloaded(browser):
+    _met(browser)
+    fetched = len(browser.fetcher.calls) if hasattr(browser.fetcher, "calls") else None
+    with pytest.raises(FetchError, match="no longer exists"):
+        await browser.add("met", "45434", "Deleted folder")
+    assert browser.library.list() == []
+    if fetched is not None:
+        assert len(browser.fetcher.calls) == fetched
 
 
 async def test_the_same_work_cannot_be_added_twice_at_once(browser):
@@ -811,3 +824,88 @@ async def test_a_strange_page_number_is_not_a_server_error(client):
     for page in ("\u00b2", "9" * 5000, "-1", "1.5", ""):
         resp = await client.get("/api/art/search", params={"q": "x", "sources": "cma", "page": page})
         assert resp.status == 200, page
+
+
+# -- paintings only -----------------------------------------------------------------------
+
+
+class Recorder:
+    """Answers every search with nothing and remembers what it was asked."""
+
+    def __init__(self):
+        self.urls = []
+
+    async def json(self, url, hosts, limit=None, headers=None):
+        self.urls.append(url)
+        return {}
+
+
+async def test_paintings_only_asks_each_museum_for_paintings():
+    from urllib.parse import parse_qs, urlparse
+
+    for cls in (sources_mod.Met, sources_mod.AIC, sources_mod.Cleveland):
+        rec = Recorder()
+        await cls(rec).search("wave", 1, 6, True)
+        await cls(rec).search("wave", 1, 6, False)
+        asked = parse_qs(urlparse(rec.urls[0]).query)
+        plain = parse_qs(urlparse(rec.urls[1]).query)
+        if cls is sources_mod.Met:
+            assert asked["medium"] == ["Paintings"] and "medium" not in plain
+        elif cls is sources_mod.AIC:
+            assert asked["query[bool][filter][1][term][artwork_type_id]"] == ["1"]
+            assert asked["query[bool][filter][0][term][is_public_domain]"] == ["true"]
+            assert (
+                "query[term][is_public_domain]" in plain
+                and "query[bool][filter][1][term][artwork_type_id]" not in plain
+            )
+        else:
+            assert asked["type"] == ["Painting"] and "type" not in plain
+
+
+async def test_paintings_only_leaves_out_space_and_never_applies_to_a_space_search(browser):
+    _met(browser)
+    only = await browser.search("wave", "", [], 1, True)
+    assert "nasa" not in only["sources"]
+    space = await browser.search("", "space", [], 1, True)
+    assert space["sources"] == ["nasa"]  # the subject decides; space pictures are not painted
+    plain = await browser.search("wave", "", [], 1, False)
+    assert "nasa" in plain["sources"]
+
+
+def test_the_daily_fetch_asks_for_paintings_unless_told_otherwise(browser):
+    assert browser.config.load()["daily"]["paintings"] is True
+    assert browser.set_daily({"paintings": False})["paintings"] is False
+    assert browser.set_daily({"paintings": "no"})["paintings"] is True  # only a real false turns it off
+
+
+# -- a listing without thumbnails ----------------------------------------------------------
+
+
+async def test_a_work_listed_without_a_thumbnail_gets_one_made_from_its_picture(browser):
+    manifest = "https://iiif.example.org/m/1"
+    browser.config.change(lambda c: c["custom"].append({**_own(False), "added": "2026-12-20"}))
+    browser.fetcher.pages[manifest] = V3
+    small = "https://img.example.org/i/1/full/!480,480/0/default.jpg"
+    browser.fetcher.pages[small] = _picture(size=(900, 500))
+    data = await browser.thumb("iiif-0a1b2c3d", "", f"m|{manifest}")
+    assert data.startswith(b"\xff\xd8") and small in browser.fetcher.calls  # a small copy was asked for
+    assert not any("3840" in call for call in browser.fetcher.calls)
+    # Asked for again, it comes from memory.
+    before = len(browser.fetcher.calls)
+    assert await browser.thumb("iiif-0a1b2c3d", "", f"m|{manifest}") == data
+    assert len(browser.fetcher.calls) == before
+
+
+async def test_only_a_users_own_source_can_make_a_thumbnail_from_a_work(browser):
+    _met(browser)
+    with pytest.raises(FetchError):
+        await browser.thumb("met", "", "45434")  # a built-in source always lists its own thumbnails
+    browser.config.change(lambda c: c["custom"].append({**_own(False), "added": "x"}))
+    unknown = {**V3}
+    unknown.pop("rights")
+    browser.fetcher.pages["https://iiif.example.org/m/1"] = unknown
+    with pytest.raises(FetchError):  # the same rights rules as adding it
+        await browser.thumb("iiif-0a1b2c3d", "", "m|https://iiif.example.org/m/1")
+    for bad in ("", "x" * 1101):
+        with pytest.raises(FetchError):
+            await browser.thumb("iiif-0a1b2c3d", "", bad)
