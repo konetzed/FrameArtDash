@@ -96,13 +96,17 @@ class Met(Source):
     hosts = frozenset({"collectionapi.metmuseum.org", "images.metmuseum.org"})
     API = "https://collectionapi.metmuseum.org/public/collection"
 
-    def _work(self, o: dict) -> Work | None:
+    def _work(self, o: dict, paintings: bool = False) -> Work | None:
         small, big = https_only(o.get("primaryImageSmall")), https_only(o.get("primaryImage"))
         if (
             o.get("isPublicDomain") is not True
             or not (small or big)
             or not isinstance(o.get("objectID"), int)
         ):
+            return None
+        # The search's own medium filter also matches "underglaze painting" on a vase, so each object is
+        # checked too: classed as a painting, or named one where the American Wing leaves the class blank.
+        if paintings and o.get("classification") != "Paintings" and o.get("objectName") != "Painting":
             return None
         return Work(
             id=str(o["objectID"]),
@@ -126,7 +130,7 @@ class Met(Source):
         async def one(object_id: int) -> Work | None:
             async with gate:
                 try:
-                    return self._work(await self._json(f"{self.API}/v1/objects/{object_id}"))
+                    return self._work(await self._json(f"{self.API}/v1/objects/{object_id}"), paintings)
                 except FetchError:
                     return None  # one missing object is not worth failing the page
 

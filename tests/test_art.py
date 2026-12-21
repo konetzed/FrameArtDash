@@ -191,7 +191,7 @@ MET_OBJECT = {
     "objectID": 45434, "isPublicDomain": True, "title": "The <i>Great</i> Wave", "artistDisplayName": "Hokusai",
     "objectDate": "ca. 1830", "primaryImage": "https://images.metmuseum.org/a/original/x.jpg",
     "primaryImageSmall": "https://images.metmuseum.org/a/web-large/x.jpg",
-    "objectURL": "https://www.metmuseum.org/art/collection/search/45434",
+    "objectURL": "https://www.metmuseum.org/art/collection/search/45434", "classification": "Paintings", "objectName": "Painting",
 }  # fmt: skip
 
 
@@ -909,3 +909,12 @@ async def test_only_a_users_own_source_can_make_a_thumbnail_from_a_work(browser)
     for bad in ("", "x" * 1101):
         with pytest.raises(FetchError):
             await browser.thumb("iiif-0a1b2c3d", "", bad)
+
+
+def test_the_met_paintings_filter_drops_a_vase_that_was_only_painted():
+    met = sources_mod.Met(FakeFetcher({}))
+    vase = {**MET_OBJECT, "classification": "Ceramics", "objectName": "Vase"}
+    scroll = {**MET_OBJECT, "classification": "Paintings", "objectName": "Hanging scroll"}
+    american = {**MET_OBJECT, "classification": "", "objectName": "Painting"}
+    assert met._work(vase, True) is None and met._work(vase) is not None  # still addable when not filtering
+    assert met._work(scroll, True) is not None and met._work(american, True) is not None
