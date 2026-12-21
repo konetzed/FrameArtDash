@@ -35,6 +35,17 @@ def spawn(coro) -> asyncio.Task:
     return task
 
 
+async def read_part(part, limit: int) -> bytes:
+    """One multipart part, refused as soon as it passes ``limit`` bytes. aiohttp's own size limit does
+    not apply to a part read directly, so a reader that skips this can be made to fill the memory."""
+    data = bytearray()
+    while chunk := await part.read_chunk():
+        data += chunk
+        if len(data) > limit:
+            raise web.HTTPRequestEntityTooLarge(max_size=limit, actual_size=len(data))
+    return bytes(data)
+
+
 def json_error(message: str, status: int = 400) -> web.Response:
     return web.json_response({"error": message}, status=status)
 

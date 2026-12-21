@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import time
+from urllib.parse import urlsplit
 
 from playwright.async_api import Error as PlaywrightError, async_playwright
 
@@ -117,6 +118,43 @@ async def _render_html(settings: Settings, html: str, timezone_id: str | None) -
     return png
 
 
+def _origin(url: str) -> str | None:
+    """``scheme://host:port`` of an http(s) address, lower case, else None."""
+    parts = urlsplit(url)
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc:
+        return None
+    return f"{parts.scheme.lower()}://{parts.netloc.rsplit('@', 1)[-1].lower()}"
+
+
+def context_credentials(settings: Settings) -> dict | None:
+    """Basic auth for Chromium, for the target's own origin only. Without an origin Playwright answers
+    any server's challenge, and a page that loads something from elsewhere would hand it the password."""
+    if not settings.basic_auth:
+        return None
+    user, password = settings.basic_auth
+    credentials = {"username": user, "password": password}
+    if origin := _origin(settings.target_url):
+        credentials["origin"] = origin
+    return credentials
+
+
+async def send_headers_to_target_only(context, settings: Settings) -> None:
+    """Add the extra headers to requests for the target's own origin. The context-wide setting would
+    send them (an API key, for instance) to every site the page loads something from."""
+    headers = {str(k).lower(): str(v) for k, v in (settings.extra_headers or {}).items()}
+    origin = _origin(settings.target_url)
+    if not headers or not origin:
+        return
+
+    async def handle(route) -> None:
+        if _origin(route.request.url) == origin:
+            await route.continue_(headers={**route.request.headers, **headers})
+        else:
+            await route.continue_()
+
+    await context.route("**/*", handle)
+
+
 async def _render(settings: Settings) -> bytes:
     from frameartdash.ha import resolve
 
@@ -131,15 +169,11 @@ async def _render(settings: Settings) -> bytes:
             context = await browser.new_context(
                 viewport={"width": width, "height": height},
                 device_scale_factor=settings.device_scale,
-                http_credentials=(
-                    {"username": settings.basic_auth[0], "password": settings.basic_auth[1]}
-                    if settings.basic_auth
-                    else None
-                ),
-                extra_http_headers=settings.extra_headers or None,
+                http_credentials=context_credentials(settings),
                 color_scheme="dark" if settings.ha_dark is not False else "light",
                 timezone_id=timezone_id,
             )
+            await send_headers_to_target_only(context, settings)
             if settings.ha_mode:
                 await context.add_init_script(
                     script=f"({_HA_INIT_SCRIPT})({json.dumps(_ha_init_config(settings))})"

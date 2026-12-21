@@ -39,6 +39,7 @@ from frameartdash.webcommon import (
     WEBSTATE,
     json_error as _json_error,
     no_store as _no_store,
+    read_part,
     spawn as _spawn,
 )
 
@@ -536,7 +537,7 @@ async def upload_background(request: web.Request) -> web.Response:
     part = await reader.next()
     if part is None or part.name != "file":
         return _json_error("expected a 'file' field")
-    data = await part.read(decode=False)
+    data = await read_part(part, api_v1.MAX_UPLOAD)  # the app-wide limit does not cover a part read directly
     try:
         fit = request.app[SERVICE].settings.bg_fit
         add = request.app[BACKGROUNDS].add

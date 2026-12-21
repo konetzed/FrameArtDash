@@ -17,6 +17,7 @@ log = logging.getLogger(__name__)
 
 # A picture's Content-Type is written by whoever serves it, so only these exact values end up in the
 # card page.
+IMAGE_MAX = 8 * 1024 * 1024
 IMAGE_TYPES = {
     "image/jpeg": "image/jpeg",
     "image/jpg": "image/jpeg",
@@ -172,12 +173,16 @@ class HAClient:
                 if resp.status >= 400:
                     return None
                 ctype = resp.headers.get("Content-Type", "image/jpeg").split(";")[0]
-                data = await resp.read()
+                mime = IMAGE_TYPES.get(ctype.strip().lower())
+                if mime is None or (resp.content_length or 0) > IMAGE_MAX:
+                    return None  # not a picture we can show, or too big: do not read it at all
+                data = bytearray()
+                async for chunk in resp.content.iter_chunked(64 * 1024):
+                    data += chunk
+                    if len(data) > IMAGE_MAX:  # no length given, or a wrong one
+                        return None
         except (aiohttp.ClientError, TimeoutError) as e:
             log.debug("Image %s failed: %s", path, e)
-            return None
-        mime = IMAGE_TYPES.get(ctype.strip().lower())
-        if mime is None or len(data) > 8 * 1024 * 1024:
             return None
         return f"data:{mime};base64,{base64.b64encode(data).decode()}"
 

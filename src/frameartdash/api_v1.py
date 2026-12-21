@@ -28,7 +28,16 @@ from frameartdash.backgrounds import (
 )
 from frameartdash.cards.store import LayoutError, normalize
 from frameartdash.config import ConfigError
-from frameartdash.webcommon import API_KEY, BACKGROUNDS, SERVICE, STORE, json_error, no_store, spawn
+from frameartdash.webcommon import (
+    API_KEY,
+    BACKGROUNDS,
+    SERVICE,
+    STORE,
+    json_error,
+    no_store,
+    read_part,
+    spawn,
+)
 
 log = logging.getLogger(__name__)
 
@@ -189,24 +198,15 @@ async def art_file(request: web.Request) -> web.StreamResponse:
     return web.FileResponse(path, headers={"Cache-Control": cache})
 
 
-async def _read_part(part, limit: int) -> bytes:
-    data = bytearray()
-    while chunk := await part.read_chunk():
-        data += chunk
-        if len(data) > limit:
-            raise web.HTTPRequestEntityTooLarge(max_size=limit, actual_size=len(data))
-    return bytes(data)
-
-
 async def _read_form(request: web.Request, text: dict[str, str]) -> tuple[str, bytes | None]:
     """The ``file`` part of a multipart request; other named parts fill ``text``."""
     reader = await request.multipart()
     filename, data = "", None
     while part := await reader.next():
         if part.name == "file":
-            filename, data = part.filename or "painting", await _read_part(part, MAX_UPLOAD)
+            filename, data = part.filename or "painting", await read_part(part, MAX_UPLOAD)
         elif part.name in text:
-            text[part.name] = (await _read_part(part, 1000)).decode("utf-8", "replace")
+            text[part.name] = (await read_part(part, 1000)).decode("utf-8", "replace")
     return filename, data
 
 

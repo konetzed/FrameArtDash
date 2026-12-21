@@ -4,6 +4,7 @@ than it should."""
 # ruff: noqa: F811 (the client fixture is shared with the API tests)
 
 import asyncio
+import io
 import json
 
 import pytest
@@ -35,6 +36,102 @@ async def test_picture_type_never_comes_from_the_header_text():
     assert (await fetch("image/jpeg; charset=x")).startswith("data:image/jpeg;base64,")
     for hostile in ('image/png" onerror="alert(1)', "image/x-unknown", "text/html"):
         assert await fetch(hostile) is None, hostile
+
+
+async def test_a_huge_or_mislabelled_picture_from_another_server_is_not_read_whole(monkeypatch):
+    monkeypatch.setattr("frameartdash.ha.IMAGE_MAX", 100 * 1024)
+    sent = []
+
+    async def big(request):
+        resp = web.StreamResponse(headers={"Content-Type": "image/jpeg"})  # no length given
+        await resp.prepare(request)
+        try:
+            for _ in range(200):
+                await resp.write(b"x" * 65536)
+                sent.append(1)
+        except ConnectionResetError:
+            pass
+        return resp
+
+    async def html(request):
+        return web.Response(body=b"x" * 50000, headers={"Content-Type": "text/html"})
+
+    async def sized(request):  # says how big it is: refused before any of it is read
+        return web.Response(body=b"x" * (200 * 1024), headers={"Content-Type": "image/jpeg"})
+
+    app = web.Application()
+    app.router.add_get("/big", big)
+    app.router.add_get("/html", html)
+    app.router.add_get("/sized", sized)
+    async with TestServer(app) as server:
+        async with HAClient(str(server.make_url("")).rstrip("/"), "token") as ha:
+            assert await ha.image("/big") is None
+            assert len(sent) < 50  # stopped far short of the 200 chunks the server had ready
+            assert await ha.image("/html") is None
+            assert await ha.image("/sized") is None
+
+
+async def test_the_older_background_upload_has_the_same_size_limit(client, monkeypatch):
+    await login(client)
+    monkeypatch.setattr("frameartdash.api_v1.MAX_UPLOAD", 100)
+    resp = await client.post("/api/backgrounds", data={"file": io.BytesIO(_picture())})
+    assert resp.status == 413
+
+
+def test_basic_auth_and_extra_headers_go_to_the_target_only():
+    import asyncio as aio
+
+    from frameartdash import render
+    from frameartdash.config import Settings
+
+    s = Settings.from_env(
+        {
+            "TARGET_URL": "https://Dash.example:8443/page?x=1",
+            "BASIC_AUTH": "user:pw",
+            "EXTRA_HEADERS": '{"X-Api-Key": "k"}',
+        }
+    )
+    assert render.context_credentials(s) == {
+        "username": "user",
+        "password": "pw",
+        "origin": "https://dash.example:8443",
+    }
+    assert render._origin("https://u:p@Dash.example:8443/x") == "https://dash.example:8443"
+    assert render._origin("file:///etc/passwd") is None
+
+    routed = []
+
+    class Request:
+        def __init__(self, url):
+            self.url, self.headers = url, {"accept": "*/*"}
+
+    class Route:
+        def __init__(self, url):
+            self.request, self.sent = Request(url), "not sent"
+
+        async def continue_(self, headers=None):
+            self.sent = headers
+
+    class Context:
+        async def route(self, pattern, handler):
+            routed.append((pattern, handler))
+
+    async def run():
+        await render.send_headers_to_target_only(Context(), s)
+        handler = routed[0][1]
+        own, other, lookalike = (
+            Route("https://dash.example:8443/api"),
+            Route("https://cdn.example/lib.js"),
+            Route("https://dash.example:9443/x"),
+        )
+        for route in (own, other, lookalike):
+            await handler(route)
+        assert own.sent == {"accept": "*/*", "x-api-key": "k"}
+        assert other.sent is None and lookalike.sent is None  # continued untouched
+
+    aio.run(run())
+    plain = Settings.from_env({"TARGET_URL": "https://dash.example/"})
+    assert render.context_credentials(plain) is None
 
 
 async def test_card_page_forbids_script(client):
